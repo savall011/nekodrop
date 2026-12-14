@@ -185,6 +185,11 @@ public static class CardCatalog
         new AdapterProfile("10EC", "B85B", "Realtek", "RTL8852BE", ChipKind.Rtl8852,
             Rtl8852Caps,
             ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
+        // RTL8852AE (10EC:8852): the 8852A die rides the 8852B path of the RTL radio,
+        // on demand only like the rest of the family.
+        new AdapterProfile("10EC", "8852", "Realtek", "RTL8852AE", ChipKind.Rtl8852,
+            Rtl8852Caps,
+            ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
         // Built-in Realtek RTL8922AE (rtw89radio/, nekodrop-radio-rtw89.exe):
         // AWDL monitor and inject only (on-demand), 1 MiB BAR0.
         new AdapterProfile("10EC", "8922", "Realtek", "RTL8922AE", ChipKind.Rtw89, Rtw89Caps,
@@ -517,10 +522,10 @@ public static class CardCatalog
 
         // The Intel IDs checked below, plus the Ma AX211 (7E40), BE200, RTL8852CE, RTL8852BE (B852/B85B),
         // RTL8922AE (8922/892B), MT7902, MT7925 and its RZ717 ID (#195), five MT7922/MT7921/MT7920 IDs, three MT7927 IDs
-        // the RTL8832CU USB adapter and the RTL8821CU USB adapter: 40 active profiles.
+        // the RTL8832CU USB adapter, the RTL8821CU USB adapter and the RTL8852AE: 41 active profiles.
         string[] intel = ["43F0", "A0F0", "02F0", "06F0", "34F0", "3DF0", "4DF0",
                           "2723", "2725", "7A70", "7AF0", "51F0", "51F1", "54F0", "7F70", "7740", "A840", "7E40", "E440"];
-        Check(ActiveProfiles.Count == intel.Length + 21, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 21}");
+        Check(ActiveProfiles.Count == intel.Length + 22, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 22}");
         Check(AllProfiles.Count == ActiveProfiles.Count, $"{AllProfiles.Count} total profiles, expected {ActiveProfiles.Count}");
         foreach (var dev in intel)
         {
@@ -658,6 +663,21 @@ public static class CardCatalog
                   $"10EC:{dev} vendor/family/backend");
             Check(!beRtl.Capabilities.SupportsConcurrentWifi && beRtl.Capabilities.MinBarBytes == 0x10000, $"10EC:{dev} capabilities");
             Check(EffectiveMode(NetMode.Concurrent, beRtl.Capabilities) == NetMode.OnDemand, $"10EC:{dev} Concurrent not forced to OnDemand");
+        }
+        {
+            var id = @"PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00\4&1";
+            var aeRtl = MatchActive(id);
+            if (aeRtl is null) { fail.Add("10EC:8852 is not active"); }
+            else
+            {
+                Check(Classify(id) == aeRtl, "10EC:8852 Classify and MatchActive disagree");
+                Check(aeRtl.VendorName == "Realtek" && aeRtl.FamilyName == "RTL8852AE" && aeRtl.Chip == ChipKind.Rtl8852,
+                      "10EC:8852 vendor/family/backend");
+                Check(!aeRtl.Capabilities.SupportsConcurrentWifi && aeRtl.Capabilities.MinBarBytes == 0x10000, "10EC:8852 capabilities");
+                Check(EffectiveMode(NetMode.Concurrent, aeRtl.Capabilities) == NetMode.OnDemand, "10EC:8852 Concurrent not forced to OnDemand");
+                Check(MatchActive(@"PCI\VEN_10EC&DEV_885") is null && MatchActive(@"PCI\VEN_10EC&DEV_88521") is null,
+                      "10EC:8852 four-hex-digit boundary");
+            }
         }
         Check(ManualProfile(@"PCI\VEN_10EC&DEV_B852", "rtl8852be") is { Chip: ChipKind.Rtl8852, RadioFamily: null },
               "manual rtl8852be profile");

@@ -71,7 +71,7 @@ $WifiChips = @{
   '10EC:C852' = @('supported-rtl', 'Realtek RTL8852CE')
   # MediaTek MT7902: built-in mt76 port (nekodrop-radio-mt.exe, 5 GHz Wi-Fi beside AirDrop or on-demand).
   '14C3:7902' = @('supported-mtk', 'MediaTek MT7902')
-  '10EC:8852' = @('rtl', 'Realtek RTL8852AE')
+  '10EC:8852' = @('supported-rtl', 'Realtek RTL8852AE')
   '10EC:A85A' = @('rtl', 'Realtek RTL8852AE')
   '10EC:B852' = @('supported-rtl', 'Realtek RTL8852BE')
   '10EC:B85B' = @('supported-rtl', 'Realtek RTL8852BE')
@@ -137,7 +137,7 @@ $WifiKinds = @{
   'intel-be211'   = @('not supported: Intel BE211 uses an unported WH radio', 'The BE211 needs different firmware from the BE201 despite sharing PCI ID 8086:A840.')
   'intel-be'      = @('not supported: this Intel Wi-Fi 7 card is not ported yet', 'Among Intel Wi-Fi 7 cards nekodrop runs only the BE200, the BE201 and the Panther Lake BE211, all experimental; others need a port (docs/BE200.md).')
   'intel-other'   = @('not supported: an Intel device ID nekodrop does not know', 'Please post this report in an issue: if upstream ships firmware for this card, its ID can be added.')
-  'rtl'           = @('not supported: Realtek', 'Among Realtek chips, nekodrop currently has built-in support for RTL8852BE (10EC:B852/B85B), RTL8852CE (10EC:C852), and RTL8922AE (10EC:8922) only.')
+  'rtl'           = @('not supported: Realtek', 'Among Realtek chips, nekodrop currently has built-in support for RTL8852AE (10EC:8852), RTL8852BE (10EC:B852/B85B), RTL8852CE (10EC:C852), and RTL8922AE (10EC:8922) only.')
   'mtk'           = @('not supported: MediaTek', 'Among MediaTek chips, nekodrop currently has built-in support for MT7902, MT7920, MT7921 (RZ608), MT7922 (RZ616), MT7925 (14C3:7925 / RZ717 14C3:0717), and MT7927 (14C3:7927 / 6639 / RZ738 14C3:0738, experimental) only.')
   'qcom'          = @('not supported: Qualcomm', 'No user-mode Windows driver exists for Qualcomm Wi-Fi yet.')
   'bcm'           = @('not supported: Broadcom', 'There is no open Windows driver path for Broadcom Wi-Fi.')
@@ -545,7 +545,9 @@ if ($SelfTest) {
     @('pci\ven_10ec&dev_8922&subsys_892210ec', 'supported-rtw89', 'Realtek RTL8922AE'),
     @('PCI\VEN_10EC&DEV_B852&SUBSYS_B85217AA\4&1', 'supported-rtl', 'Realtek RTL8852BE'),
     @('PCI\VEN_10EC&DEV_B85B&SUBSYS_B85B17AA\4&1', 'supported-rtl', 'Realtek RTL8852BE'),
-    @('PCI\VEN_10EC&DEV_8852&SUBSYS_885210EC\4&1', 'rtl', 'Realtek RTL8852AE'),
+    @('PCI\VEN_10EC&DEV_8852&SUBSYS_885210EC\4&1', 'supported-rtl', 'Realtek RTL8852AE'),
+    @('pci\ven_10ec&dev_8852&subsys_485217aa&rev_00\4&1', 'supported-rtl', 'Realtek RTL8852AE'),
+    @('PCI\VEN_10EC&DEV_A85A&SUBSYS_A85A10EC\4&1', 'rtl', 'Realtek RTL8852AE'),
     @('PCI\VEN_10EC&DEV_ABCD&SUBSYS_000010EC', 'rtl', 'Realtek ABCD (not in nekodrop''s table)'),
     @('PCI\VEN_14C3&DEV_7922&SUBSYS_7922103C\4&1', 'supported-mtk', 'MediaTek MT7922'),
     @('PCI\VEN_14C3&DEV_0616&SUBSYS_E0CD1A3B\4&1', 'supported-mtk', 'MediaTek MT7922 (AMD RZ616)'),

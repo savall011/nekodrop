@@ -41,6 +41,12 @@ if ($LASTEXITCODE -ne 0) { throw 'RTL Windows 10 patch failed' }
 & python -I "$PSScriptRoot\patch-radio-8821cu.py" $winawdl
 if ($LASTEXITCODE -ne 0) { throw 'RTL8821CU patch failed' }
 
+# RTL8852AE (10EC:8852), bring-up step 1: the 8852A die is dispatched on the 8852B ring
+# plane and its die id is read; the radio then stops before the first bring-up write.
+# Runs last: it edits files the patches above also touch.
+& python -I "$PSScriptRoot\patch-radio-8852a.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8852AE patch failed' }
+
 $vcpkgCandidates = New-Object System.Collections.Generic.List[string]
 foreach ($c in $env:VCPKG_ROOT, $env:VCPKG_INSTALLATION_ROOT, 'C:\vcpkg') {
   if ($c) { $vcpkgCandidates.Add($c) }

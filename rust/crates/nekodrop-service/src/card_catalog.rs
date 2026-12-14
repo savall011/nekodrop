@@ -509,7 +509,7 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             INTEL_PROVIDERS,
             Some("be200"),
         ),
-        // Realtek RTL8852CE / RTL8822CE / RTL8852BE (4)
+        // Realtek RTL8852CE / RTL8822CE / RTL8852BE / RTL8852AE (5)
         pcie(
             "10EC",
             "C852",
@@ -547,6 +547,18 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             "B85B",
             "Realtek",
             "RTL8852BE",
+            ChipKind::Rtl8852,
+            AdapterCapabilities::RTL8852,
+            REALTEK_PROVIDERS,
+            None,
+        ),
+        // RTL8852AE (10EC:8852): the 8852A die rides the 8852B path of the RTL
+        // radio, on demand only like the rest of the family.
+        pcie(
+            "10EC",
+            "8852",
+            "Realtek",
+            "RTL8852AE",
             ChipKind::Rtl8852,
             AdapterCapabilities::RTL8852,
             REALTEK_PROVIDERS,
@@ -1121,9 +1133,9 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalog_has_40_active_unique_valid_profiles() {
+    fn catalog_has_41_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 40);
+        assert_eq!(profiles.len(), 41);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();
@@ -1265,6 +1277,30 @@ mod tests {
                 assert_eq!(matched.capabilities, AdapterCapabilities::INTEL_DEFAULT);
             }
         }
+    }
+
+    #[test]
+    fn identifies_rtl8852ae_on_demand_like_its_family() {
+        let ae = match_active(r"PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00\4&1")
+            .expect("10EC:8852 must match");
+        assert_eq!(ae.hardware_id(), r"PCI\VEN_10EC&DEV_8852");
+        assert_eq!(ae.bus, RadioBus::Pci);
+        assert_eq!(ae.family_name, "RTL8852AE");
+        assert_eq!(ae.chip, ChipKind::Rtl8852);
+        assert_eq!(ae.capabilities, AdapterCapabilities::RTL8852);
+        assert!(!ae.capabilities.supports_concurrent_wifi);
+        assert_eq!(
+            effective_mode(NetMode::Concurrent, &ae.capabilities),
+            NetMode::OnDemand
+        );
+        assert!(is_vendor_provider_match(&ae, "Realtek Semiconductor Corp."));
+
+        // Accepted in every form; neighbours and truncated ids are not this card.
+        assert_eq!(match_active(r"PCI\VEN_10EC&DEV_8852"), Some(ae.clone()));
+        assert_eq!(match_active(r"pci\ven_10ec&dev_8852\4&1"), Some(ae.clone()));
+        assert!(match_active(r"PCI\VEN_10EC&DEV_885").is_none());
+        assert!(match_active(r"PCI\VEN_10EC&DEV_88521").is_none());
+        assert!(match_active(r"USB\VID_10EC&PID_8852").is_none());
     }
 
     #[test]

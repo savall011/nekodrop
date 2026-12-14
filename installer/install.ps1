@@ -89,7 +89,7 @@ $WifiChips = @{
   '10EC:C852' = @('supported-rtl', 'Realtek RTL8852CE')
   # MediaTek MT7902: built-in mt76 port (nekodrop-radio-mt.exe, 5 GHz Wi-Fi beside AirDrop or on-demand).
   '14C3:7902' = @('supported-mtk', 'MediaTek MT7902')
-  '10EC:8852' = @('rtl', 'Realtek RTL8852AE')
+  '10EC:8852' = @('supported-rtl', 'Realtek RTL8852AE')
   '10EC:A85A' = @('rtl', 'Realtek RTL8852AE')
   '10EC:B852' = @('supported-rtl', 'Realtek RTL8852BE')
   '10EC:B85B' = @('supported-rtl', 'Realtek RTL8852BE')
@@ -155,7 +155,7 @@ $WifiKinds = @{
   'intel-be211'   = @('not supported: Intel BE211 uses an unported WH radio', 'The BE211 needs different firmware from the BE201 despite sharing PCI ID 8086:A840.')
   'intel-be'      = @('not supported: this Intel Wi-Fi 7 card is not ported yet', 'Among Intel Wi-Fi 7 cards nekodrop runs only the BE200, the BE201 and the Panther Lake BE211, all experimental; others need a port (docs/BE200.md).')
   'intel-other'   = @('not supported: an Intel device ID nekodrop does not know', 'Please post this report in an issue: if upstream ships firmware for this card, its ID can be added.')
-  'rtl'           = @('not supported: Realtek', 'Among Realtek chips, nekodrop currently has built-in support for RTL8852BE (10EC:B852/B85B), RTL8852CE (10EC:C852), and RTL8922AE (10EC:8922) only.')
+  'rtl'           = @('not supported: Realtek', 'Among Realtek chips, nekodrop currently has built-in support for RTL8852AE (10EC:8852), RTL8852BE (10EC:B852/B85B), RTL8852CE (10EC:C852), and RTL8922AE (10EC:8922) only.')
   'mtk'           = @('not supported: MediaTek', 'Among MediaTek chips, nekodrop currently has built-in support for MT7902, MT7920, MT7921 (RZ608), MT7922 (RZ616), MT7925 (14C3:7925 / RZ717 14C3:0717), and MT7927 (14C3:7927 / 6639 / RZ738 14C3:0738, experimental) only.')
   'qcom'          = @('not supported: Qualcomm', 'No user-mode Windows driver exists for Qualcomm Wi-Fi yet.')
   'bcm'           = @('not supported: Broadcom', 'There is no open Windows driver path for Broadcom Wi-Fi.')
@@ -235,7 +235,7 @@ function Test-KnownWifiId([string]$InstanceId) {
 # The supported-card check: exact Intel, Realtek, MediaTek and TP-Link USB IDs,
 # with a 4-hex boundary so a 5-digit device ID (e.g. DEV_43F01, DEV_C8520 or
 # PID_01500) can never match.
-$SupportedCardPattern = '^(?:PCI\\(?:VEN_8086&DEV_(' + ($SupportedIntelIds -join '|') + ')|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|C822|B852|B85B|8922|892B)|VEN_14C3&DEV_(7902|7920|7961|0608|7922|0616|7925|0717|7927|6639|0738)|VEN_0B48&DEV_7922)|USB\\(?:VID_2357&PID_0150|VID_0BDA&PID_C820))(?=&|\\|$)'
+$SupportedCardPattern = '^(?:PCI\\(?:VEN_8086&DEV_(' + ($SupportedIntelIds -join '|') + ')|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|C822|B852|B85B|8852|8922|892B)|VEN_14C3&DEV_(7902|7920|7961|0608|7922|0616|7925|0717|7927|6639|0738)|VEN_0B48&DEV_7922)|USB\\(?:VID_2357&PID_0150|VID_0BDA&PID_C820))(?=&|\\|$)'
 # 8086:7740 is the Arrow Lake CNVi slot. Which radio module sits on it (AX203
 # HR, AX211 GF, BE201/BE211 Wi-Fi 7) the radio only reads at bring-up, so the
 # card failed there with "unsupported card: Bz with RF type ..." (#30). Intel's
@@ -264,7 +264,7 @@ function Test-LanShareOnlyWifiCard($dev) {
   return ($null -ne $dev -and "$($dev.InstanceId)" -match '^PCI\\VEN_8086&DEV_3165(?=&|\\|$)')
 }
 $Be211UnsupportedMessage = 'This PC has an Intel BE211 (PCI\VEN_8086&DEV_A840). It uses a WH radio and different firmware from the BE201; nekodrop does not support it.'
-$NoSupportedCard = 'This PC has no Wi-Fi card nekodrop supports (Intel AX201, AX200, AX203, AX210, AX211, AX411, 9560 on Qu, BE200/BE201 (experimental), Realtek RTL8852BE/RTL8852CE/RTL8922AE, or MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927 (experimental)); nekodrop cannot run here.'
+$NoSupportedCard = 'This PC has no Wi-Fi card nekodrop supports (Intel AX201, AX200, AX203, AX210, AX211, AX411, 9560 on Qu, BE200/BE201 (experimental), Realtek RTL8852BE/RTL8852CE/RTL8852AE/RTL8922AE, or MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927 (experimental)); nekodrop cannot run here.'
 $ReportUrl = 'https://github.com/zheznanohana/nekodrop/blob/main/installer/report.ps1'
 $IssuesUrl = 'https://github.com/zheznanohana/nekodrop/issues'
 # Adapter names that say wireless. As report.ps1: not bare "Killer" (its
@@ -651,7 +651,7 @@ if ($SelfTest) {
   function Ascii([string]$s) { return ("$s" -cmatch '^[\x09\x0A\x0D\x20-\x7E]*$') }
 
   # Exact supported IDs with a 4-hex boundary.
-  if ($SupportedCardPattern -ne '^(?:PCI\\(?:VEN_8086&DEV_(43F0|A0F0|02F0|06F0|34F0|3DF0|4DF0|2723|2725|7A70|7AF0|51F0|51F1|54F0|7F70|7740|A840|7E40|E440)|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|C822|B852|B85B|8922|892B)|VEN_14C3&DEV_(7902|7920|7961|0608|7922|0616|7925|0717|7927|6639|0738)|VEN_0B48&DEV_7922)|USB\\(?:VID_2357&PID_0150|VID_0BDA&PID_C820))(?=&|\\|$)') {
+  if ($SupportedCardPattern -ne '^(?:PCI\\(?:VEN_8086&DEV_(43F0|A0F0|02F0|06F0|34F0|3DF0|4DF0|2723|2725|7A70|7AF0|51F0|51F1|54F0|7F70|7740|A840|7E40|E440)|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|C822|B852|B85B|8852|8922|892B)|VEN_14C3&DEV_(7902|7920|7961|0608|7922|0616|7925|0717|7927|6639|0738)|VEN_0B48&DEV_7922)|USB\\(?:VID_2357&PID_0150|VID_0BDA&PID_C820))(?=&|\\|$)') {
     $fail += "supported-card pattern changed: $SupportedCardPattern"
   }
   foreach ($mtkDev in '7902', '7920', '7961', '0608', '7922', '0616') {
@@ -680,7 +680,7 @@ if ($SelfTest) {
     $sub = if ($d -eq 'E440') { '00948086' } else { '00748086' }
     if ((Classify-WifiCard "PCI\VEN_8086&DEV_$d&SUBSYS_$sub").Kind -ne $kind) { $fail += "8086:$d not classified as $kind" }
   }
-  # Built-in Realtek RTL8852CE (10EC:C852), RTL8852BE (10EC:B852/B85B), and RTL8922AE (10EC:8922): accepted in all forms.
+  # Built-in Realtek RTL8852CE (10EC:C852), RTL8852BE (10EC:B852/B85B), RTL8852AE (10EC:8852), and RTL8922AE (10EC:8922): accepted in all forms.
   foreach ($okRtl in 'PCI\VEN_10EC&DEV_C852&SUBSYS_C85210EC&REV_00\4&1&0&00E8', 'PCI\VEN_10EC&DEV_C852', 'PCI\VEN_10EC&DEV_C852\4&1', 'pci\ven_10ec&dev_c852&subsys_c85210ec') {
     if ($okRtl -notmatch $SupportedCardPattern) { $fail += "$okRtl not accepted" }
     $rc = Classify-WifiCard $okRtl
@@ -690,6 +690,12 @@ if ($SelfTest) {
     if ($okRtlBe -notmatch $SupportedCardPattern) { $fail += "$okRtlBe not accepted" }
     $rc = Classify-WifiCard $okRtlBe
     if ($rc.Kind -ne 'supported-rtl' -or $rc.Chip -ne 'Realtek RTL8852BE') { $fail += "$okRtlBe classified as $($rc.Kind) / $($rc.Chip)" }
+  }
+  # RTL8852AE (10EC:8852): with and without SUBSYS, in either case.
+  foreach ($okRtlAe in 'PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00\4&1', 'PCI\VEN_10EC&DEV_8852', 'pci\ven_10ec&dev_8852&subsys_485217aa') {
+    if ($okRtlAe -notmatch $SupportedCardPattern) { $fail += "$okRtlAe not accepted" }
+    $rc = Classify-WifiCard $okRtlAe
+    if ($rc.Kind -ne 'supported-rtl' -or $rc.Chip -ne 'Realtek RTL8852AE') { $fail += "$okRtlAe classified as $($rc.Kind) / $($rc.Chip)" }
   }
   # RTL8822CE (10EC:C822, #437): with and without SUBSYS, in either case.
   foreach ($okRtl8822 in 'PCI\VEN_10EC&DEV_C822&SUBSYS_37501A3B&REV_00\6&4FEFEC1&0&0030020B', 'PCI\VEN_10EC&DEV_C822', 'pci\ven_10ec&dev_c822&subsys_37501a3b') {
@@ -747,10 +753,11 @@ if ($SelfTest) {
     $fail += '5-digit device ID DEV_89220 matched as RTL8922AE'
   }
 
-  # A laptop with an unsupported Realtek RTL8852AE that has no driver yet (so no
-  # adapter and no class), its Realtek Ethernet chip, a Wi-Fi Direct virtual adapter and TAP.
+  # A laptop with an unsupported Realtek RTL8852AE variant (10EC:A85A; the 10EC:8852
+  # ID is supported) that has no driver yet (so no adapter and no class), its Realtek
+  # Ethernet chip, a Wi-Fi Direct virtual adapter and TAP.
   $rtlPnp = @(
-    (Dev 'PCI\VEN_10EC&DEV_8852&SUBSYS_885217AA&REV_00\4&1&0&00E8' '' ''),
+    (Dev 'PCI\VEN_10EC&DEV_A85A&SUBSYS_A85A17AA&REV_00\4&1&0&00E8' '' ''),
     (Dev 'PCI\VEN_10EC&DEV_8168&SUBSYS_86771043&REV_15\4&2&0&00E5' 'Realtek PCIe GbE Family Controller'),
     (Dev 'SWD\MSRRAS\MS_NDISWANIP' 'WAN Miniport (IP)'),
     (Dev 'ROOT\NET\0000' 'Microsoft Wi-Fi Direct Virtual Adapter'),
@@ -758,9 +765,9 @@ if ($SelfTest) {
   )
   $rtlNics = @((Nic 'PCI\VEN_10EC&DEV_8168&SUBSYS_86771043&REV_15\4&2&0&00E5' 14 '802.3'), (Nic 'ROOT\NET\0000' 9 'Native 802.11'))
   $sel = @(Select-WirelessDevices $rtlPnp $rtlNics)
-  if ($sel.Count -ne 1 -or $sel[0].InstanceId -notmatch 'DEV_8852') { $fail += "RTL8852AE laptop: selected $(@($sel | ForEach-Object { $_.InstanceId }) -join ', ')" }
+  if ($sel.Count -ne 1 -or $sel[0].InstanceId -notmatch 'DEV_A85A') { $fail += "RTL8852AE laptop: selected $(@($sel | ForEach-Object { $_.InstanceId }) -join ', ')" }
   $msg = Format-UnsupportedCardMessage $sel
-  foreach ($want in $NoSupportedCard, '10EC:8852', 'PCI\VEN_10EC&DEV_8852', 'Realtek RTL8852AE', 'not supported: Realtek', 'RTL8852CE (10EC:C852)', 'report.ps1', $IssuesUrl) {
+  foreach ($want in $NoSupportedCard, '10EC:A85A', 'PCI\VEN_10EC&DEV_A85A', 'Realtek RTL8852AE', 'not supported: Realtek', 'RTL8852CE (10EC:C852)', 'report.ps1', $IssuesUrl) {
     if (-not $msg.Contains($want)) { $fail += "RTL8852AE message lacks '$want'" }
   }
   if ($msg.Contains('8168') -or $msg.Contains('SUBSYS') -or $msg.Contains('4&1&0')) { $fail += 'RTL8852AE message shows the Ethernet chip or the instance path' }
@@ -873,10 +880,10 @@ if ($SelfTest) {
   # A localized name (Chinese) and a trademark sign: left out, chip still named,
   # and the whole message stays ASCII for the setup's ANSI error box.
   $cjk = Dev 'PCI\VEN_14C3&DEV_7922&SUBSYS_7922103C\4&1' ('MediaTek ' + [char]0x65E0 + [char]0x7EBF + ' Wi-Fi')
-  $tm = Dev 'PCI\VEN_10EC&DEV_8852&SUBSYS_1\4&1' ('Realtek' + [char]0x00AE + ' 8852AE WiFi 6 PCI-E NIC')
+  $tm = Dev 'PCI\VEN_10EC&DEV_A85A&SUBSYS_1\4&1' ('Realtek' + [char]0x00AE + ' 8852AE WiFi 6 PCI-E NIC')
   if (@(Select-WirelessDevices @((Dev 'PCI\VEN_1AE0&DEV_0001\4&1' ('Contoso ' + [char]0x65E0 + [char]0x7EBF))) @()).Count -ne 1) { $fail += 'a Chinese wireless adapter name was not recognized' }
   $msg = Format-UnsupportedCardMessage @($cjk, $tm)
-  if (-not $msg.Contains('MediaTek MT7922') -or -not $msg.Contains('Realtek RTL8852AE') -or -not $msg.Contains('PCI\VEN_10EC&DEV_8852')) { $fail += 'a card with a non-ASCII name lost its chip or ID' }
+  if (-not $msg.Contains('MediaTek MT7922') -or -not $msg.Contains('Realtek RTL8852AE') -or -not $msg.Contains('PCI\VEN_10EC&DEV_A85A')) { $fail += 'a card with a non-ASCII name lost its chip or ID' }
   foreach ($m in $msg, (Format-UnsupportedCardMessage $manyPnp), (Format-UnsupportedCardMessage $rtlPnp)) {
     if (-not (Ascii $m)) { $fail += 'message is not plain ASCII' }
     foreach ($ln in ($m -split "`r?`n")) {
