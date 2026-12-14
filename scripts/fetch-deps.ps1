@@ -52,16 +52,11 @@ function Get-Rtw89Firmware {
 # the 8852B and 8852C images: the same linux-firmware commit and licence as the
 # RTL8922AE firmware (LICENCE.rtlwifi_firmware.txt). One file, a container of
 # images; it carries the firmware of the 8852A die's chip versions CBV and CCV.
-$rtl8852aFirmware = @(
-  @('rtw89/rtw8852a_fw.bin', '7EB1FE457F5A704B7A4F05A66C67CFA6AF2F1142566B640C8E402445D04B0159')
-)
 function Get-Rtl8852aFirmware {
   $dir = Join-Path $tp 'linux-firmware-rtw8852a'
   New-Item -ItemType Directory -Force $dir | Out-Null
-  foreach ($f in $rtl8852aFirmware) {
-    Get-File "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$lfw/$($f[0])" `
-             (Join-Path $dir (Split-Path $f[0] -Leaf)) $f[1]
-  }
+  Get-File "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$lfw/rtw89/rtw8852a_fw.bin" `
+           (Join-Path $dir 'rtw8852a_fw.bin') '7EB1FE457F5A704B7A4F05A66C67CFA6AF2F1142566B640C8E402445D04B0159'
   "linux-firmware (Realtek RTL8852AE) @ $($lfw.Substring(0, 7))"
 }
 
