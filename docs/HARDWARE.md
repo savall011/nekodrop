@@ -37,7 +37,8 @@ a card or administrator rights.
 | **Realtek RTL8852CE** | `10EC:C852` | **built-in (on-demand)** | Native dual-binary backend (`nekodrop-radio-rtl.exe`, from winawdl/devourer) is built and offline-tested in CI; awaiting real-hardware confirmation inside nekodrop. See below. |
 | **Realtek RTL8922AE** | `10EC:8922` | **built-in, experimental (on demand)** | The Linux `rtw89` port (`nekodrop-radio-rtw89.exe`) has passed two-way AirDrop tests with an iPhone. See the [RTL8922AE guide](RTL8922AE.md) for firmware, Block Ack and benchmarks. |
 | **Realtek RTL8822CE** | `10EC:C822` | **built-in, experimental (on demand)** | Wi-Fi 5 card on `nekodrop-radio-rtl.exe` (devourer, 88xx ring plane). Two-way AirDrop with an iPhone tested on one PC ([#462](https://github.com/zheznanohana/nekodrop/pull/462)). |
-| Other Realtek (RTL8852AE, RTL8851BE, RTL8821CE…) | `10EC:*` | low | These chips need a user-mode Windows radio backend. |
+| **Realtek RTL8852AE** | `10EC:8852` | in progress | The 8852A die is being brought up in `nekodrop-radio-rtl.exe` by a port of Linux `rtw89`. The bring-up stops after the firmware download for now, so AirDrop does not work on it yet. See below. |
+| Other Realtek (RTL8851BE, RTL8821CE…) | `10EC:*` | low | These chips need a user-mode Windows radio backend. |
 | MediaTek MT7921/7922/7925/7902, AMD RZ608/616/717 | `14C3:*` | low (long project) | No user-mode Windows driver exists. Would be a port of Linux `mt76` (registers, DMA, firmware, power) with nobody here owning the hardware. |
 | Qualcomm (FastConnect 6800/6900/7800), Atheros | `17CB:*` `168C:*` | low | No user-mode Windows driver path. |
 | Broadcom | `14E4:*` | very low | No open driver path on Windows. |
@@ -103,6 +104,34 @@ The card binds to the system WinUSB function driver through `nekodrop_winusb.inf
 It is on-demand only: the card is offline while AirDrop has it, then is handed
 back to the vendor driver (provider matches `Realtek` / `TP-Link`).
 `install.ps1` / `report.ps1` classify `2357:0150` as `supported-rtl-usb`.
+
+### Realtek RTL8852AE
+
+The RTL8852AE (`10EC:8852`) is the 8852A die of the same Kestrel family, and
+the one die of it that devourer does not drive: it powers on, lays out its
+download buffers, tables its PCIe channels and packs its firmware differently
+from the 8852B. `scripts/patch-radio-8852a.py` adds what the die needs before
+`scripts/build-radio-rtl.ps1` builds the radio:
+
+- the id is dispatched on the 8852B register bank of the AX DMA plane, and the
+  plane is told it is an 8852A (thirteen TX channels, the dual BD RAM table, the
+  second stop, busy and index-clear registers of CH10 and CH11);
+- `scripts/radio-8852a/Kestrel8852A.cpp` brings the die up: chip version, MAC
+  power-on, download-phase DMA setup, PCIe pre-init, firmware download, eFuse
+  and MAC power-off. Every step is ported from the Linux `rtw89` driver (v6.12;
+  GPL-2.0 OR BSD-3-Clause, Realtek), which drives this die;
+- the firmware is linux-firmware `rtw89/rtw8852a_fw.bin`, pinned by SHA-256 in
+  `scripts/fetch-deps.ps1` and covered by `LICENCE.rtlwifi_firmware.txt`. Like
+  devourer's own images it is compiled into the radio
+  (`scripts/firmware-to-c.py`). The file is a container of images for the chip
+  versions CBV and CCV; it has no image for CAV, and the radio says so instead
+  of powering such a chip on.
+
+The port stops after the firmware download. The MAC and PHY initialisation
+that follows it (the die's own init tables, channel setting and the TX and RX
+paths) is not ported yet, so the radio reports how far it got and refuses to
+start, and the service hands the card back. Until that changes the card is
+listed as in development, not as working.
 
 ### The service's card catalog
 

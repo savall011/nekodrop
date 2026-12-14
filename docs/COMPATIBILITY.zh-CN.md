@@ -55,7 +55,7 @@ nekodrop 在用户态直接驱动无线网卡芯片，使 Windows 原生运行�
 | **Realtek RTL8852BE** | `B852` `B85B` | 按需接管（原厂驱动照常连 Wi-Fi） | 🧪 **实验性**（`nekodrop-radio-rtl.exe` / `devourer` 8852B PCIe non-V1 AX DMA 与 32-bit `< 4 GiB` DMA）。已在 `10EC:B852` 真机验证拉起、`u2_nicce` 固件启动、信道 149 / 80 MHz 下 RXQ/RPQ DMA 收发闭环与安全交还原厂驱动；同一台电脑与 iPhone 双向 AirDrop 已实测：收约 32 MB/s、发 36–40 MB/s（372 MB 视频，信道 149 / 80 MHz）。传输进行时，这张卡自带的蓝牙会暂停 |
 | **Realtek RTL8822CE** | `C822` | 按需接管（原厂驱动照常连 Wi-Fi） | 🧪 **实验性**（`nekodrop-radio-rtl.exe` / `devourer` 8822C，88xx 环形队列）。已在一台电脑上实测固件启动、与 iPhone 双向 AirDrop、交还 Windows 驱动（[#462](https://github.com/zheznanohana/nekodrop/pull/462)）。还没有帧聚合，速度会低于 RTL8852 系列 |
 | Realtek RTL8851BE | `B851` | 按需接管 | 🚧 规划中（独立设备 ID；尚未测试） |
-| Realtek RTL8852AE | `8852` | 按需接管 | 🗓️ 规划中 |
+| Realtek RTL8852AE | `8852` | 按需接管（规划中） | 🚧 **开发中**：正在把 Linux `rtw89` 驱动移植到 `nekodrop-radio-rtl.exe`，以驱动 8852A 芯片。目前只做到固件下载为止，这块网卡还不能进行 AirDrop。 |
 
 ### Realtek USB（`devourer` 后端，WinUSB 接管）
 

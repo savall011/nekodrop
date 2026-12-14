@@ -2,7 +2,7 @@
 #   winawdl         radio pipe, RTL8852CE radio, awdld (OWL), Wintun, AirDrop engine (MIT/GPL-2.0/GPL-3.0)
 #   devourer        winawdl's Realtek RTL8852CE user-mode radio library (GPL-2.0)
 #   ForbiddenItlwm  iwlwifi firmware and its licence (GPL-2.0 / Intel redistribution)
-#   linux-firmware  the MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927, Realtek RTL8922AE and Intel BE200/BE201 firmware and their licences
+#   linux-firmware  the MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927, Realtek RTL8922AE and RTL8852AE and Intel BE200/BE201 firmware and their licences
 #   anDrop          its Huawei Share runtime for the optional Huawei Share worker (GPL-3.0)
 #   WirDrop         its Apple ID sign-in (appleid.exe, appleid-anisette.exe) for Contacts Only (MIT)
 #   winlibs MinGW   GCC for awdld
@@ -46,6 +46,23 @@ function Get-Rtw89Firmware {
              (Join-Path $rtw89Fw (Split-Path $f[0] -Leaf)) $f[1]
   }
   "linux-firmware (Realtek RTL8922AE) @ $($lfw.Substring(0, 7))"
+}
+
+# RTL8852AE firmware for the RTL radio, which compiles its firmware in as it does
+# the 8852B and 8852C images: the same linux-firmware commit and licence as the
+# RTL8922AE firmware (LICENCE.rtlwifi_firmware.txt). One file, a container of
+# images; it carries the firmware of the 8852A die's chip versions CBV and CCV.
+$rtl8852aFirmware = @(
+  @('rtw89/rtw8852a_fw.bin', '7EB1FE457F5A704B7A4F05A66C67CFA6AF2F1142566B640C8E402445D04B0159')
+)
+function Get-Rtl8852aFirmware {
+  $dir = Join-Path $tp 'linux-firmware-rtw8852a'
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  foreach ($f in $rtl8852aFirmware) {
+    Get-File "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$lfw/$($f[0])" `
+             (Join-Path $dir (Split-Path $f[0] -Leaf)) $f[1]
+  }
+  "linux-firmware (Realtek RTL8852AE) @ $($lfw.Substring(0, 7))"
 }
 
 if ($Rtw89Only) {
@@ -148,6 +165,8 @@ foreach ($f in @(@('WIFI_RAM_CODE_MT6639_2_1.bin', 'E841F5ED4FE547FF2F15275A2F33
 
 # Realtek RTL8922AE firmware and licence from the same pinned linux-firmware commit.
 Get-Rtw89Firmware
+# Realtek RTL8852AE firmware from the same commit (for scripts\build-radio-rtl.ps1).
+Get-Rtl8852aFirmware
 
 # Intel BE200 (GL/FM) and BE201 (Bz/FM) API 100 firmware (embeds PNVM in TLV 74).
 $be200Fw = Join-Path $tp 'linux-firmware-iwlwifi-be200'

@@ -56,7 +56,7 @@ nekodrop drives the Wi-Fi chip directly from user mode so Windows can speak Appl
 | **Realtek RTL8852BE** | `B852` `B85B` | On-Demand (native Wi-Fi kept by Windows) | 🧪 **Experimental** (`nekodrop-radio-rtl.exe` / `devourer` 8852B PCIe non-V1 AX DMA + 32-bit `< 4 GiB` DMA). Hardware bring-up, firmware boot (`u2_nicce`), ch 149 / 80 MHz RXQ/RPQ DMA loop, and clean vendor-driver hand-back verified on `10EC:B852`; two-way AirDrop with an iPhone tested on that PC: about 32 MB/s from and 36–40 MB/s to the iPhone (372 MB video, ch 149 / 80 MHz). The card's own Bluetooth pauses while a transfer runs |
 | **Realtek RTL8822CE** | `C822` | On-Demand (native Wi-Fi kept by Windows) | 🧪 **Experimental** (`nekodrop-radio-rtl.exe` / `devourer` 8822C on the 88xx ring plane). Firmware boot, two-way AirDrop with an iPhone and hand-back to the Windows driver tested on one PC ([#462](https://github.com/zheznanohana/nekodrop/pull/462)). No frame aggregation yet, so transfers are slower than on the RTL8852 cards |
 | Realtek RTL8851BE | `B851` | On-Demand | 🚧 Planned (separate device ID; untested) |
-| Realtek RTL8852AE | `8852` | On-Demand | 🗓️ Planned |
+| Realtek RTL8852AE | `8852` | On-Demand (planned) | 🚧 **In development**: the 8852A die is being brought up in `nekodrop-radio-rtl.exe` by a port of Linux `rtw89`. The bring-up stops after the firmware download for now, so AirDrop does not work on this card yet. |
 
 ### Realtek USB (`devourer` backend, WinUSB takeover)
 
