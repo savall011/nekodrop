@@ -224,9 +224,11 @@ bool Kestrel8852A::identify() {
   const uint32_t cfg1 = d.rtw_read32(kSysCfg1);
   const uint32_t field = (cfg1 >> 12) & 0xF; /* B_AX_CHIP_VER_MASK */
   const uint32_t gpio = d.rtw_read32(kGpio07FuncSel);
-  /* rtw89_read_chip_ver: on an 8852A the version field does not tell the first
-   * two versions apart; a GPIO register that only the second one maps does. */
-  _cv = field <= 1 ? static_cast<uint8_t>(gpio == 0xFFFFFFFFu ? 0 : 1)
+  /* rtw89_read_chip_ver (core.c): on an 8852A the version field does not tell
+   * the first two versions apart; CBV is the first cut that maps the GPIO
+   * register, so a dead-bus read there (RTW89_R32_DEAD, mac.h: 0xDEADBEEF)
+   * means CAV. */
+  _cv = field <= 1 ? static_cast<uint8_t>(gpio == 0xDEADBEEFu ? 0 : 1)
                    : static_cast<uint8_t>(field);
   _logger->info("Kestrel 8852A [1/7] die-id 0x{:02x}; SYS_CFG1=0x{:08x} "
                 "(version field {}), GPIO0_7_FUNC_SEL=0x{:08x}: chip version "
