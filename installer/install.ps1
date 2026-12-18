@@ -740,7 +740,7 @@ if ($SelfTest) {
   $usb8821Bt = Dev 'USB\VID_0BDA&PID_C820&MI_00\7&1D92DF5B&0&0000' 'Realtek Bluetooth Adapter' 'Bluetooth'
   if ((Classify-WifiCard $usb8821Bt.InstanceId $usb8821Bt.FriendlyName).Kind -like 'supported*') { $fail += '0BDA:C820 Bluetooth MI_00 classified as Wi-Fi' }
   if (Test-SupportedWifiCard $usb8821Bt) { $fail += '0BDA:C820 Bluetooth MI_00 accepted as a Wi-Fi card' }
-  foreach ($no in 'PCI\VEN_8086&DEV_43F01&SUBSYS_00748086', 'PCI\VEN_8086&DEV_272B1&SUBSYS_00F48086', 'PCI\VEN_10EC&DEV_C8520&SUBSYS_C85210EC', 'PCI\VEN_10EC&DEV_B8520&SUBSYS_B85217AA', 'PCI\VEN_10EC&DEV_89220&SUBSYS_892210EC', 'PCI\VEN_10EC&DEV_8852&SUBSYS_885217AA', 'PCI\VEN_10EC&DEV_8168&SUBSYS_86771043', 'PCI\VEN_8086&DEV_15F3&SUBSYS_00008086') {
+  foreach ($no in 'PCI\VEN_8086&DEV_43F01&SUBSYS_00748086', 'PCI\VEN_8086&DEV_272B1&SUBSYS_00F48086', 'PCI\VEN_10EC&DEV_C8520&SUBSYS_C85210EC', 'PCI\VEN_10EC&DEV_B8520&SUBSYS_B85217AA', 'PCI\VEN_10EC&DEV_89220&SUBSYS_892210EC', 'PCI\VEN_10EC&DEV_88521&SUBSYS_885217AA', 'PCI\VEN_10EC&DEV_8168&SUBSYS_86771043', 'PCI\VEN_8086&DEV_15F3&SUBSYS_00008086') {
     if ($no -match $SupportedCardPattern) { $fail += "$no accepted as supported" }
   }
   if ((Classify-WifiCard 'PCI\VEN_8086&DEV_43F01&SUBSYS_00748086').Kind -eq 'supported' -or (Test-KnownWifiId 'PCI\VEN_8086&DEV_43F01&SUBSYS_00748086')) {
@@ -751,6 +751,9 @@ if ($SelfTest) {
   }
   if ((Classify-WifiCard 'PCI\VEN_10EC&DEV_89220&SUBSYS_892210EC').Kind -eq 'supported-rtw89' -or (Test-KnownWifiId 'PCI\VEN_10EC&DEV_89220&SUBSYS_892210EC')) {
     $fail += '5-digit device ID DEV_89220 matched as RTL8922AE'
+  }
+  if ((Classify-WifiCard 'PCI\VEN_10EC&DEV_88521&SUBSYS_885217AA').Kind -eq 'supported-rtl' -or (Test-KnownWifiId 'PCI\VEN_10EC&DEV_88521&SUBSYS_885217AA')) {
+    $fail += '5-digit device ID DEV_88521 matched as RTL8852AE'
   }
 
   # A laptop with an unsupported Realtek RTL8852AE variant (10EC:A85A; the 10EC:8852
