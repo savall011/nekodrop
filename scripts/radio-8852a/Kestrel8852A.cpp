@@ -631,6 +631,8 @@ bool Kestrel8852A::download_firmware() {
     if (sent) {
       d.rtw_write32(r::R_AX_HALT_H2C_CTRL, 0);
       d.rtw_write32(r::R_AX_HALT_C2H_CTRL, 0);
+      const uint32_t fw_total = image_end - hdr_len;
+      uint32_t sent_total = 0, logged_at = 0;
       for (const Section &s : sections) {
         for (uint32_t done = 0; sent && done < s.len;) {
           const uint32_t packet = s.len - done < r::FWDL_SECTION_PER_PKT_LEN
@@ -639,6 +641,13 @@ bool Kestrel8852A::download_firmware() {
           sent = fw.send_fwdl_packet(_fw + s.offset + done, packet,
                                      /*is_header=*/false, 0);
           done += packet;
+          sent_total += packet;
+          if (sent && sent_total - logged_at >= 32768) {
+            logged_at = sent_total;
+            _logger->info("Kestrel 8852A [5/7] firmware download at {} of "
+                          "{} bytes",
+                          sent_total, fw_total);
+          }
         }
       }
     }
