@@ -135,6 +135,19 @@ patch('src/kestrel/KestrelFw.h', [(
     '  bool poll_wcpu(uint32_t mask, uint32_t expect, const char *what);\n',
 )])
 
+patch('src/kestrel/KestrelFw.cpp', [(
+    'the FWDL path poll budget',
+    'bool KestrelFw::poll_wcpu(uint32_t mask, uint32_t expect, const char *what) {\n'
+    '  for (uint32_t cnt = r::FWDL_WAIT_CNT; cnt != 0; --cnt) {\n',
+    'bool KestrelFw::poll_wcpu(uint32_t mask, uint32_t expect, const char *what) {\n'
+    '  /* ' + MARK + ': rtw89 gives fwdl_check_path_ready a 400 ms wall-clock\n'
+    '   * budget (read_poll_timeout_atomic, 1 us x FWDL_WAIT_CNT). Here every\n'
+    '   * rtw_read32 is a user-mode register-proxy round trip (~75 us), so\n'
+    '   * FWDL_WAIT_CNT iterations took ~30 s on test v5 and ate the radio\n'
+    '   * start-up timeout before download attempt 2 of 3 could run. */\n'
+    '  for (uint32_t cnt = r::FWDL_WAIT_CNT / 100; cnt != 0; --cnt) {\n',
+)])
+
 patch('src/kestrel/HalKestrel.cpp', [
     ('the DMA idle poll',
      '  if (_variant != ChipVariant::C8852C) {\n'
