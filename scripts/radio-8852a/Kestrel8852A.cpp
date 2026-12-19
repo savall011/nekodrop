@@ -33,7 +33,6 @@ constexpr uint16_t kGpio07FuncSel = 0x02D0; /* R_AX_GPIO0_7_FUNC_SEL */
 constexpr uint16_t kScoreboard = 0x00AC;    /* R_AX_SCOREBOARD */
 constexpr uint8_t kNotifyTpMajor = 0x81;    /* MAC_AX_NOTIFY_TP_MAJOR */
 constexpr uint8_t kNotifyPwrMajor = 0x80;   /* MAC_AX_NOTIFY_PWR_MAJOR */
-constexpr uint16_t kIndirAccessEntry = 0x0C00; /* R_AX_INDIR_ACCESS_ENTRY */
 constexpr uint16_t kUdm2 = 0x01F8;          /* R_AX_UDM2 */
 /* CPU-local memory, reached through the filter-model window
  * (rtw89_mac_mem_write with RTW89_MAC_MEM_CPU_LOCAL). */
@@ -510,14 +509,19 @@ bool Kestrel8852A::pcie_pre_init() {
 
 void Kestrel8852A::mem_write(uint32_t offset, uint32_t value) {
   RtlAdapter &d = _hal._device;
+  /* rtw89_mac_mem_write: the CPU-local window is FILTER_MODEL_ADDR plus the
+   * wide R_AX_INDIR_ACCESS_ENTRY (0x40000), exactly as KestrelFw's
+   * fwdl_patch_fw_delay uses it. 0x0C00 is R_AX_SEC_CTRL, not the
+   * indirect-access entry: the old port wrote the watchdog-disabled value
+   * into the secure-boot control register instead. */
   d.rtw_write32(r::R_AX_FILTER_MODEL_ADDR, kCpuLocalBase + offset);
-  d.rtw_write32(kIndirAccessEntry, value);
+  d.rtw_write32_wide(r::R_AX_INDIR_ACCESS_ENTRY, value);
 }
 
 uint32_t Kestrel8852A::mem_read(uint32_t offset) {
   RtlAdapter &d = _hal._device;
   d.rtw_write32(r::R_AX_FILTER_MODEL_ADDR, kCpuLocalBase + offset);
-  return d.rtw_read32(kIndirAccessEntry);
+  return d.rtw_read32_wide(r::R_AX_INDIR_ACCESS_ENTRY);
 }
 
 void Kestrel8852A::disable_cpu() {
