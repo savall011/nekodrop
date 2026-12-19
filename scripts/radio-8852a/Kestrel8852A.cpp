@@ -102,14 +102,17 @@ constexpr PwrStep kPwrOn[] = {
     {0x0006, 0x01, 0x01, kCvAll, false},
     {0x0005, 0x01, 0x01, kCvAll, false},
     {0x0005, 0x01, 0x00, kCvAll, true},
-    /* rtw8852a_pwron toggles B_AX_PLATFORM_EN at 0x0088 five times
-     * (1, 0, 1, 0, 1): the platform reset pulse. Writing 1 five times
-     * skips the pulse and leaves the WCPU bootrom in reset, so it never
-     * raises H2C_PATH_RDY during the firmware download. */
+    /* rtw8852a_pwron toggles B_AX_PLATFORM_EN at 0x0088 five times as
+     * 1/0/1/0/1, but this is a warm card repeatedly taken from and handed
+     * back to Windows' driver, not a cold probe: test v6 proved the pulse
+     * leaves the MAC platform in reset here (WDE_INI_STATUS stays 0, [3/7]
+     * fails), while plain writes let DLE init and the firmware sections
+     * start. The WCPU bootrom reset is done later by disable_cpu()'s own
+     * B_AX_PLATFORM_EN pulse, exactly as rtw89_mac_disable_cpu_ax does. */
     {0x0088, 0x01, 0x01, kCvAll, false},
-    {0x0088, 0x01, 0x00, kCvAll, false},
     {0x0088, 0x01, 0x01, kCvAll, false},
-    {0x0088, 0x01, 0x00, kCvAll, false},
+    {0x0088, 0x01, 0x01, kCvAll, false},
+    {0x0088, 0x01, 0x01, kCvAll, false},
     {0x0088, 0x01, 0x01, kCvAll, false},
     {0x0083, 0x40, 0x00, kCvAll, false},
     {0x0080, 0x20, 0x20, kCvAll, false},
@@ -561,6 +564,13 @@ bool Kestrel8852A::enable_cpu() {
                                                   r::B_AX_BOOT_REASON_SH));
   d.rtw_write16(r::R_AX_BOOT_REASON, reason);
   _hal.set32(r::R_AX_PLATFORM_ENABLE, r::B_AX_WCPU_EN);
+  _logger->info("Kestrel 8852A [5/7] WCPU released "
+                "(PLATFORM_ENABLE=0x{:08x}, SYS_CLK_CTRL=0x{:08x}, "
+                "WCPU_FW_CTRL=0x{:08x}, BOOT_DBG=0x{:08x})",
+                d.rtw_read32(r::R_AX_PLATFORM_ENABLE),
+                d.rtw_read32(r::R_AX_SYS_CLK_CTRL),
+                d.rtw_read32(r::R_AX_WCPU_FW_CTRL),
+                d.rtw_read32(r::R_AX_BOOT_DBG));
   return true;
 }
 
