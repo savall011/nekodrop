@@ -7,7 +7,7 @@
 name: build
 on:
   push:
-    branches: [feat/rust-frontend-migration, feat/gpui-native]
+    branches: [feat/rust-frontend-migration, feat/gpui-native, feat/rtl8852ae]
   workflow_dispatch:
   pull_request:
     paths:
