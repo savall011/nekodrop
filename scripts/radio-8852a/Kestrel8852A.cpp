@@ -102,10 +102,14 @@ constexpr PwrStep kPwrOn[] = {
     {0x0006, 0x01, 0x01, kCvAll, false},
     {0x0005, 0x01, 0x01, kCvAll, false},
     {0x0005, 0x01, 0x00, kCvAll, true},
+    /* rtw8852a_pwron toggles B_AX_PLATFORM_EN at 0x0088 five times
+     * (1, 0, 1, 0, 1): the platform reset pulse. Writing 1 five times
+     * skips the pulse and leaves the WCPU bootrom in reset, so it never
+     * raises H2C_PATH_RDY during the firmware download. */
     {0x0088, 0x01, 0x01, kCvAll, false},
+    {0x0088, 0x01, 0x00, kCvAll, false},
     {0x0088, 0x01, 0x01, kCvAll, false},
-    {0x0088, 0x01, 0x01, kCvAll, false},
-    {0x0088, 0x01, 0x01, kCvAll, false},
+    {0x0088, 0x01, 0x00, kCvAll, false},
     {0x0088, 0x01, 0x01, kCvAll, false},
     {0x0083, 0x40, 0x00, kCvAll, false},
     {0x0080, 0x20, 0x20, kCvAll, false},
