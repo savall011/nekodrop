@@ -561,15 +561,19 @@ DIFF = r'''--- a/CMakeLists.txt
    _slab.chunk_iova.clear();
    for (ULONG_PTR frame : _os->blocks)
      _slab.chunk_iova.push_back(static_cast<uint64_t>(frame) * kPageBytes);
-@@ -391,6 +422,11 @@
+@@ -391,6 +422,15 @@
    _slab.head_iova.clear();
    for (ULONG_PTR frame : _os->head)
      _slab.head_iova.push_back(static_cast<uint64_t>(frame) * kPageBytes);
-+  _logger->info("PcieTransport: DMA slab is {} locked 2 MiB blocks, physical "
-+                "0x{:x}..0x{:x}, and {} single pages below 4 GiB, used as bus "
-+                "addresses",
-+                _os->blocks.size(), _slab.chunk_iova.front(),
-+                _slab.chunk_iova.back() + kBlockBytes, _os->head.size());
++  /* nekodrop fix: the single-page fallback leaves chunk_iova empty. Calling
++   * front()/back() on it crashed the radio (0xc0000005) before attach(). */
++  if (!_slab.chunk_iova.empty()) {
++    _logger->info("PcieTransport: DMA slab is {} locked 2 MiB blocks, physical "
++                  "0x{:x}..0x{:x}, and {} single pages below 4 GiB, used as bus "
++                  "addresses",
++                  _os->blocks.size(), _slab.chunk_iova.front(),
++                  _slab.chunk_iova.back() + kBlockBytes, _os->head.size());
++  }
    if (!_dma->attach(_slab))
      return false;
  
