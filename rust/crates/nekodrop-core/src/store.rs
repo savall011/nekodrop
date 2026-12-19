@@ -2,6 +2,7 @@
 //! Online plugin & theme store catalog verification and parsing matching
 //! `app/NekoDrop.Core/Modules/StoreCatalog.cs`.
 
+use crate::l10n::L;
 use crate::updater;
 use nekodrop_contracts::plugin_manifest::PluginManifest;
 use nekodrop_contracts::service_protocol::{
@@ -9,9 +10,11 @@ use nekodrop_contracts::service_protocol::{
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-
 use serde_json::Value;
-use std::{io, path::Path, sync::OnceLock};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use std::{fs, io, sync::OnceLock};
 use thiserror::Error;
 
 /// A module offered online: its manifest (`plugin.json`), download metadata, and provenance.
@@ -203,7 +206,7 @@ impl StoreCatalog {
         };
         let has_plugins = obj.get("plugins").is_some_and(Value::is_array);
         let has_themes = obj.get("themes").is_some_and(Value::is_array);
-        if !has_plugins && !has_themes {
+        if !has_plugins && !has_themes && !obj.get("experiments").is_some_and(Value::is_array) {
             return Err(StoreCatalogError::Format(
                 "index.json has no plugins list".into(),
             ));
@@ -484,6 +487,315 @@ impl StoreCatalog {
             sha256,
         )
     }
+
+    /// Loads the signed official catalog and all user-configured `sources` repositories.
+    pub async fn load(sources: &[String]) -> (Vec<StoreEntry>, Vec<ThemeEntry>, Vec<String>) {
+        Self::load_with_base(sources, "https://raw.githubusercontent.com/", "https://api.github.com/").await
+    }
+
+    pub fn experiment_entries(text:&str,source:&str,out:&mut Vec<Value>){
+        let Ok(index)=serde_json::from_str::<Value>(text) else{return};
+        for v in index["experiments"].as_array().into_iter().flatten().take(128){
+            if out.len()>=128 {break}
+            if !["name","id","version","author"].iter().all(|k|v[*k].as_str().is_some_and(|s|!s.is_empty()&&s.len()<=128&&!s.chars().any(char::is_control)))
+                || !v["hardware"].as_array().is_some_and(|a|!a.is_empty()&&a.len()<=64&&a.iter().all(|v|v.as_str().is_some_and(|s|s.len()<=32)))
+                || !v["sha256"].as_str().is_some_and(Self::is_valid_sha256)
+                || !v["download"].as_str().is_some_and(is_https_url)
+                || out.iter().any(|e|e["id"]==v["id"]){continue}
+            let mut entry=v.clone();
+            entry["source"]=Value::String(source.to_owned());
+            out.push(entry);
+        }
+    }
+    pub async fn download_experiment(v:&Value)->Option<Vec<u8>>{
+        let url=v["download"].as_str()?;
+        if !is_https_url(url){return None}
+        let http=updater::build_http_client(Duration::from_secs(20),"nekodrop-store").ok()?;
+        let data=fetch_bounded_bytes(&http,url,true,32768).await?;
+        Self::verify_bytes_sha256(&data,v["sha256"].as_str()?).then_some(data)
+    }
+    /// Testable variant of [`Self::load`] allowing custom base URLs.
+    pub async fn load_with_base(
+        sources: &[String],
+        raw_base: &str,
+        api_base: &str,
+    ) -> (Vec<StoreEntry>, Vec<ThemeEntry>, Vec<String>) {
+        Self::load_collect(sources,raw_base,api_base,&mut vec![]).await
+    }
+    pub async fn load_collect(sources:&[String],raw_base:&str,api_base:&str,experiments:&mut Vec<Value>)->(Vec<StoreEntry>,Vec<ThemeEntry>,Vec<String>){
+        let mut seen_repos = HashSet::new();
+        let mut repos = Vec::new();
+        for s in sources {
+            if let Some(norm) = Self::normalize_repo(s) {
+                if seen_repos.insert(norm.to_ascii_lowercase()) {
+                    repos.push(norm);
+                }
+            }
+        }
+
+        let mut entries = Vec::new();
+        let mut themes = Vec::new();
+        let mut problems = Vec::new();
+        let Ok(http) = updater::build_http_client(Duration::from_secs(20), "nekodrop-store") else {
+            problems.push(L::t("store.online.unreachable"));
+            return (entries, themes, problems);
+        };
+
+        let raw_prefix = raw_base.trim_end_matches('/');
+        let api_prefix = api_base.trim_end_matches('/');
+
+        let index_url = format!("{raw_prefix}/{}/main/index.json", Self::OFFICIAL_REPO);
+        let sig_url = format!("{raw_prefix}/{}/main/index.json.sig", Self::OFFICIAL_REPO);
+        let index = fetch_small_bytes(&http, &index_url, true).await;
+        let sig = fetch_small_bytes(&http, &sig_url, true).await;
+
+        match (index, sig) {
+            (None, _) => problems.push(L::t("store.online.unreachable")),
+            (Some(_), None) => problems.push(L::t("store.online.badSignature")),
+            (Some(idx), Some(sig_bytes)) => {
+                let sig_text = String::from_utf8_lossy(&sig_bytes);
+                if !Self::verify(&idx, &sig_text, None) {
+                    problems.push(L::t("store.online.badSignature"));
+                } else {
+                    let text = String::from_utf8_lossy(&idx);
+                    Self::experiment_entries(&text, Self::OFFICIAL,experiments);
+                    match Self::parse_index(&text, Self::OFFICIAL, true, &mut problems) {
+                        Ok(parsed) => entries.extend(parsed),
+                        Err(e) => problems.push(e.to_string()),
+                    }
+                    match Self::parse_themes(&text, Self::OFFICIAL, true, &mut problems) {
+                        Ok(parsed) => themes.extend(parsed),
+                        Err(e) => problems.push(e.to_string()),
+                    }
+                }
+            }
+        }
+
+        for repo in repos {
+            let catalog_url = format!("{raw_prefix}/{repo}/HEAD/index.json");
+            if let Some(catalog) = fetch_small_bytes(&http, &catalog_url, true).await {
+                let text = String::from_utf8_lossy(&catalog);
+                Self::experiment_entries(&text,&repo,experiments);
+                match Self::parse_index(&text, &repo, false, &mut problems) {
+                    Ok(parsed) => {
+                        for e in parsed {
+                            if !entries.iter().any(|x| x.manifest.id == e.manifest.id) {
+                                entries.push(e);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        problems.push(format!("{repo}: {e}"));
+                        continue;
+                    }
+                }
+                if let Ok(parsed_themes) = Self::parse_themes(&text, &repo, false, &mut problems) {
+                    for t in parsed_themes {
+                        if !themes.iter().any(|x| x.id == t.id) {
+                            themes.push(t);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            let plugin_url = format!("{raw_prefix}/{repo}/HEAD/plugin.json");
+            let Some(plugin_bytes) = fetch_small_bytes(&http, &plugin_url, true).await else {
+                problems.push(L::f("store.online.notModule", &[&repo]));
+                continue;
+            };
+            let release_url = format!("{api_prefix}/repos/{repo}/releases/latest");
+            let Some(release_bytes) = fetch_small_bytes(&http, &release_url, false).await else {
+                problems.push(L::f("store.online.noRelease", &[&repo]));
+                continue;
+            };
+            let plugin_text = String::from_utf8_lossy(&plugin_bytes);
+            let release_text = String::from_utf8_lossy(&release_bytes);
+            match Self::parse_module_repo(&repo, &plugin_text, &release_text) {
+                Ok(entry) => {
+                    if !entries.iter().any(|x| x.manifest.id == entry.manifest.id) {
+                        entries.push(entry);
+                    }
+                }
+                Err(e) => problems.push(e.to_string()),
+            }
+        }
+
+        (entries, themes, problems)
+    }
+
+    /// Downloads a plugin package into `folder`, verifies size and SHA-256, and returns its path.
+    pub async fn download_entry(
+        entry: &StoreEntry,
+        folder: &Path,
+        progress: Option<&(dyn Fn(u8) + Send + Sync)>,
+    ) -> Option<PathBuf> {
+        let dest = folder.join(format!("{}-{}.nekoplugin", entry.manifest.id, entry.manifest.version));
+        download_verified_package(
+            &entry.download,
+            &dest,
+            &entry.sha256,
+            entry.size,
+            Self::MAX_PACKAGE_BYTES,
+            progress,
+        )
+        .await
+    }
+
+    /// Downloads a theme package into `folder`, verifies size and SHA-256, and returns its path.
+    pub async fn download_theme(
+        entry: &ThemeEntry,
+        folder: &Path,
+        progress: Option<&(dyn Fn(u8) + Send + Sync)>,
+    ) -> Option<PathBuf> {
+        let dest = folder.join(format!("{}.nekotheme", entry.id));
+        download_verified_package(
+            &entry.download,
+            &dest,
+            &entry.sha256,
+            entry.size,
+            Self::MAX_THEME_PACK_BYTES,
+            progress,
+        )
+        .await
+    }
+
+    /// Fetches a theme's preview image (bounded strictly to <= 2 MiB).
+    pub async fn fetch_theme_preview(entry: &ThemeEntry) -> Option<Vec<u8>> {
+        if entry.preview.is_empty() {
+            return None;
+        }
+        let http = updater::build_http_client(Duration::from_secs(20), "nekodrop-store").ok()?;
+        let bytes = fetch_bounded_bytes(&http, &entry.preview, true, 2 * 1024 * 1024).await?;
+        if bytes.is_empty() {
+            None
+        } else {
+            Some(bytes)
+        }
+    }
+}
+
+async fn fetch_small_bytes(http: &reqwest::Client, url: &str, mirrors: bool) -> Option<Vec<u8>> {
+    fetch_bounded_bytes(http, url, mirrors, 4 * 1024 * 1024).await
+}
+
+async fn fetch_bounded_bytes(
+    http: &reqwest::Client,
+    url: &str,
+    mirrors: bool,
+    limit: usize,
+) -> Option<Vec<u8>> {
+    let candidates = if mirrors {
+        updater::download_candidates(url)
+    } else {
+        vec![url.to_string()]
+    };
+    for candidate in candidates {
+        let Ok(mut resp) = http.get(&candidate).send().await else {
+            continue;
+        };
+        if resp.status() == reqwest::StatusCode::NOT_FOUND && candidate == url {
+            return None;
+        }
+        if !resp.status().is_success() {
+            continue;
+        }
+        if let Some(len) = resp.content_length() {
+            if len > limit as u64 {
+                return None;
+            }
+        }
+        let mut out = Vec::new();
+        let mut overflow = false;
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            if out.len().saturating_add(chunk.len()) > limit {
+                overflow = true;
+                break;
+            }
+            out.extend_from_slice(&chunk);
+        }
+        if !overflow {
+            return Some(out);
+        }
+        return None;
+    }
+    None
+}
+
+async fn download_verified_package(
+    url: &str,
+    dest: &Path,
+    expected_sha256: &str,
+    expected_size: u64,
+    max_limit: u64,
+    progress: Option<&(dyn Fn(u8) + Send + Sync)>,
+) -> Option<PathBuf> {
+    if expected_size > max_limit || !StoreCatalog::is_valid_sha256(expected_sha256) {
+        return None;
+    }
+    let parent = dest.parent()?;
+    fs::create_dir_all(parent).ok()?;
+    let http = updater::build_http_client(Duration::from_secs(1800), "nekodrop-store").ok()?;
+
+    for candidate in updater::download_candidates(url) {
+        if stream_bounded_to_file(&http, &candidate, dest, max_limit, expected_size, progress).await
+        {
+            if matches!(StoreCatalog::verify_file_sha256(dest, expected_sha256), Ok(true)) {
+                return Some(dest.to_path_buf());
+            }
+        }
+        let _ = fs::remove_file(dest);
+    }
+    None
+}
+
+async fn stream_bounded_to_file(
+    http: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_limit: u64,
+    expected_size: u64,
+    progress: Option<&(dyn Fn(u8) + Send + Sync)>,
+) -> bool {
+    use tokio::io::AsyncWriteExt;
+
+    let Ok(mut resp) = http.get(url).send().await else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    if let Some(len) = resp.content_length() {
+        if len > max_limit {
+            return false;
+        }
+    }
+    let Ok(mut file) = tokio::fs::File::create(dest).await else {
+        return false;
+    };
+    let total = resp.content_length().unwrap_or(expected_size);
+    let mut written: u64 = 0;
+    let mut last_pct: i16 = -1;
+
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        written = written.saturating_add(chunk.len() as u64);
+        if written > max_limit {
+            return false;
+        }
+        if file.write_all(&chunk).await.is_err() {
+            return false;
+        }
+        if let Some(cb) = progress {
+            if total > 0 {
+                let pct = ((written * 100) / total).min(100) as u8;
+                if i16::from(pct) != last_pct {
+                    last_pct = i16::from(pct);
+                    cb(pct);
+                }
+            }
+        }
+    }
+    file.flush().await.is_ok()
 }
 
 // Compatibility API for CLI, daemon and existing library callers.
@@ -799,5 +1111,75 @@ mod tests {
         fs::write(&file, payload).unwrap();
         assert!(StoreCatalog::verify_file_sha256(&file, &digest).unwrap());
         assert!(!StoreCatalog::verify_file_sha256(&file, &"0".repeat(64)).unwrap());
+    }
+
+    #[tokio::test]
+    async fn download_verified_package_over_local_http_and_preview_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let payload = b"PK\x03\x04fake-nekoplugin-archive-bytes".to_vec();
+        let sha = sha256_hex(&payload);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+
+        let srv_payload = payload.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.contains("/big-preview.png") {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                        3 * 1024 * 1024
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                        srv_payload.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&srv_payload).await;
+                }
+            }
+        });
+
+        let dir = test_dir("http-dl");
+        let manifest =
+            PluginManifest::parse(V2_PLUGIN_JSON, false).expect("valid plugin manifest");
+        let entry = StoreEntry {
+            manifest,
+            download: format!("{base}/pkg.nekoplugin"),
+            sha256: sha,
+            size: payload.len() as u64,
+            source: StoreCatalog::OFFICIAL.into(),
+            reviewed: true,
+            repo: "a/b".into(),
+        };
+        let path = StoreCatalog::download_entry(&entry, &dir, None)
+            .await
+            .expect("downloaded package");
+        assert_eq!(fs::read(&path).unwrap(), payload);
+
+        let theme = ThemeEntry {
+            id: "demo".into(),
+            name: "Demo".into(),
+            author: "A".into(),
+            version: "1.0".into(),
+            preview: format!("{base}/big-preview.png"),
+            download: "".into(),
+            sha256: "".into(),
+            size: 0,
+            source: "official".into(),
+            reviewed: true,
+        };
+        assert!(StoreCatalog::fetch_theme_preview(&theme).await.is_none());
+        server.abort();
     }
 }

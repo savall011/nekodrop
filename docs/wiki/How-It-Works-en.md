@@ -21,19 +21,25 @@ That directly explains the things users run into most:
 
 ## Overall layout
 
+Since `v3.3.0` (Stable since `v3.3.4`), the desktop client is built natively in **Rust + GPUI** (zero .NET, zero WebView2, installer down to **~19 MB**; the older `v3.2.0` WPF client is kept only as a legacy fallback). AirDrop, OPPO Share, Xiaomi Share, Quick Share, LocalSend, and the background service `NekoDropService` all share one native Rust binary, `nekodrop-engine.exe`, launched as separate processes per role (no Python runtime is bundled).
+
 ```
- nekodrop.exe (tray app, runs in your user session)
-   │  · UI, notifications, "Send with nekodrop" in Explorer
-   │  · Transfer engine (Rust: AirDrop & Bluetooth beacon; no Python runtime)
-   │  · optional modules: OPPO Share / Xiaomi Share / LocalSend / Quick Share / Huawei Share (experimental)
-   │  · third-party modules: each in its own Windows sandbox (AppContainer)
+ nekodrop.exe (Rust + GPUI client, runs in your user session)
+   │  · UI, unified sidebar, notifications, "Send with nekodrop" in Explorer
+   │  · Protocol engines (nekodrop-engine.exe, one process per role)
+   │      AirDrop · OPPO Share · Xiaomi Share · Quick Share · LocalSend
+   │  · Huawei Share (nekodrop-huaweishare.exe, standalone process, GPL-3.0)
+   │  · Third-party plugins (nekodrop-plugin-host.exe, Windows AppContainer sandbox)
    │
    │  JSON pipe
    ▼
- NekoDropService (background service, written in Rust, SYSTEM)
-   · takes / returns the card, manages Wi-Fi, watchdog (restarts whatever stops)
+ NekoDropService (also run by nekodrop-engine.exe, SYSTEM)
+   · takes / returns the card, manages Wi-Fi, watchdog
+   · binds radio child processes to a Windows Job object (crashes clean up the radio automatically)
    │
-   ├── user-mode radio driver (one per chip family)
+   ├── Wi-Fi firmware (downloaded on demand per detected card at setup, SHA-256 verified)
+   │
+   ├── 5 C/C++ user-mode radio drivers (one selected for your chip)
    │     ├ interface 0: AWDL (for AirDrop)
    │     └ interface 1: ordinary Wi-Fi client to your router (Concurrent mode, on cards that support it)
    │           │
@@ -41,45 +47,52 @@ That directly explains the things users run into most:
    │
    ├── awdld (AWDL protocol) ──► awdl0 virtual adapter (IPv6) ── the AirDrop engine sends/receives on it
    │
-   └── register proxy driver (UMDF, tiny) ── hands the card's registers and interrupts to the radio
+   └── register proxy driver (UMDF, PCIe / CNVi) or WinUSB (supported USB adapters)
 ```
 
 ## Layer by layer
 
-### 1. The register proxy: swapping the driver
+### 1. The register proxy / WinUSB: swapping the driver
 
-At install time nekodrop signs, locally on your PC, a very small **UMDF user-mode driver** (the register proxy). When the card is taken, the service binds the card to this proxy instead of the Intel / MediaTek / Realtek driver.
+- **Built-in PCIe / CNVi cards**: At install time nekodrop signs, locally on your PC, a very small **UMDF user-mode driver** (the register proxy). When the card is taken, the service binds the card to this proxy instead of the Intel / MediaTek / Realtek driver. The proxy does almost nothing itself: it hands the card's registers and interrupts to the user-mode radio program.
+- **Supported USB Wi-Fi adapters** (such as Realtek RTL8832CU and RTL8821CU): instead of the PCIe register proxy, the user-mode radio drives them directly over **WinUSB**, then hands them back to the vendor driver afterward.
 
-The proxy does almost nothing itself: it hands the card's registers and interrupts to an ordinary user-mode program. **None of nekodrop's own code runs in the Windows kernel**, which is why you don't need to turn off Secure Boot or enable test mode. If something goes wrong, the worst case is that the card stops working for a while, and [one-click restore](Uninstall-and-Restore-Wi-Fi-en) puts the vendor driver back.
+**None of nekodrop's own code runs in the Windows kernel**, which is why you don't need to turn off Secure Boot or enable test mode. `NekoDropService` also binds its radio child processes to a Windows **Job object**, so if the service crashes or exits unexpectedly, Windows cleans up the radio automatically instead of leaving the card stuck until a reboot ([#526](https://github.com/zheznanohana/nekodrop/issues/526)). If something does go wrong, [one-click restore](Uninstall-and-Restore-Wi-Fi-en) puts the vendor driver back.
 
-> It also means **a card has exactly one driver at a time**. While the proxy holds it, Windows' vendor Wi-Fi driver isn't running, so Windows' Wi-Fi list naturally disappears.
+> It also means **a card has exactly one driver at a time**. While the proxy or WinUSB holds it, Windows' vendor Wi-Fi driver isn't running, so Windows' Wi-Fi list naturally disappears.
 
-### 2. The user-mode radio: nekodrop's own card driver
+### 2. The user-mode radio & on-demand firmware: nekodrop's own card driver
 
-The card is really driven by an ordinary program (a radio), one per chip family:
+The installer no longer bundles firmware for every card. Setup checks your local cache first, downloads **only the Wi-Fi firmware for your detected card on demand**, and verifies its **SHA-256** checksum before stopping the old service ([#501](https://github.com/zheznanohana/nekodrop/pull/501)).
+
+The card is really driven by one of five C/C++ user-mode programs (radios), chosen by chip family:
 
 | Radio | Program | Cards | Origin |
 |---|---|---|---|
-| `iwxradio` | `nekodrop-radio.exe` | Intel AX200 / AX201 / AX210 / AX211 / AX411 / AX203 / 9560, BE200 / BE201 / BE211 (Panther Lake, experimental) | Port of the OpenBSD / itlwm `iwx` driver (ForbiddenItlwm) |
+| `iwxradio` | `nekodrop-radio.exe` | Intel AX200 / AX201 / AX210 / AX211 / AX411 / AX203 / 9560, BE200 / BE201 (`A840` / `7740` FM) / BE211 (Panther Lake, experimental) | Port of the OpenBSD / itlwm `iwx` driver (ForbiddenItlwm) |
 | `mtradio` | `nekodrop-radio-mt.exe` | MediaTek MT7902, MT7925 / AMD RZ717, MT7927 / AMD RZ738 | Linux `mt76` ported to user mode |
 | `mtkradio` | `nekodrop-radio-mtk.exe` | MediaTek MT7922 / AMD RZ616, MT7921 / AMD RZ608, MT7920 | Linux `mt76` ported to user mode |
-| devourer | `nekodrop-radio-rtl.exe` | Realtek RTL8852CE, RTL8852BE, RTL8822CE | Based on winawdl / devourer |
-| `rtw89radio` | `nekodrop-radio-rtw89.exe` | Realtek RTL8922AE | Linux `rtw89` ported to user mode |
+| `devourer` | `nekodrop-radio-rtl.exe` | Realtek PCIe (RTL8852CE, RTL8852BE, RTL8822CE) and USB (RTL8832CU / RTL8852CU, RTL8821CU) | Based on winawdl / devourer |
+| `rtw89radio` | `nekodrop-radio-rtw89.exe` | Realtek RTL8922AE, RTL8922AE-VS (`10EC:892B`, experimental) | Linux `rtw89` ported to user mode |
 
-The radio loads the card's firmware, exchanges data with the card through user-mode DMA, and runs two "interfaces" on one card:
+The radio loads the card's firmware, exchanges data with the card through user-mode DMA (PCIe / CNVi) or WinUSB (USB), and on capable cards runs two "interfaces" at once:
 
 - **Interface 0: AWDL.** Listens for and sends Apple's AWDL frames. AirDrop usually sits on channel 6, 44 or 149.
-- **Interface 1: an ordinary Wi-Fi client.** Joins your router like any computer, with WPA2 (four-way handshake and so on). **Only some radios have this**: Intel (except BE200; BE201 / BE211 are experimental) and MT7902 / MT7925 / MT7922 do; Realtek, MT7920, MT7921, MT7927 and BE200 currently don't, or have it switched off, so they run on demand only.
+- **Interface 1: an ordinary Wi-Fi client.** Joins your router like any computer, with WPA2 (four-way handshake and so on). **Only some radios have this**: Intel (except BE200; BE201 / BE211 are experimental) and MediaTek MT7902 / MT7925 / MT7922 / MT7920 do; all Realtek cards (including USB), MT7921, MT7927 and BE200 currently run on demand only.
 
-The service reads each card's capability list (`CardCatalog`): if a card can't keep Wi-Fi beside AirDrop, it runs on demand; if a card's Wi-Fi client can't do 2.4 GHz (these MediaTek cards), Concurrent mode joins only the router's 5 GHz band.
+The service reads each card's capability list (`CardCatalog`): if a card can't keep Wi-Fi beside AirDrop, it runs on demand; if a card's Wi-Fi client can't do 2.4 GHz (these MediaTek cards), Concurrent mode joins only the router's 5 GHz band; and LAN-share-only cards (like Intel AC 3165) keep Windows' vendor driver untouched without enabling AirDrop.
 
 ### 3. awdld: speaking AWDL
 
 `awdld` (based on the open-source OWL, Open Wireless Link) implements Apple's AWDL protocol: it agrees with nearby Apple devices on "when we meet on which channel", and presents the direct link as an IPv6 virtual adapter, **awdl0**.
 
-### 4. The AirDrop engine: moving files
+### 4. The unified Rust protocol engine: moving files
 
-Since v3.0.5, the transfer protocol engines and the background service run on native **Rust** (no Python runtime is bundled any more). The AirDrop engine runs on awdl0: device discovery over mDNS, then HTTPS (port 8771 by default) for `/Discover`, `/Ask` and `/Upload`, streaming and unpacking files (including files of 8 GB and more) straight to disk.
+AirDrop, OPPO Share, Xiaomi Share, Quick Share, LocalSend, and `NekoDropService` all share one native Rust binary (`nekodrop-engine.exe`), launched as separate processes per role (no Python runtime is bundled):
+
+- **The AirDrop engine** runs on `awdl0`: device discovery over mDNS, then HTTPS (port 8771 by default) for `/Discover`, `/Ask` and `/Upload`, streaming and unpacking files (including 8 GB+ files) straight to disk, and checking the target device identity on every send and retry so files never go to a different device with the same name ([#507](https://github.com/zheznanohana/nekodrop/pull/507)).
+- **LAN protocols** (OPPO Share, Xiaomi Share, Quick Share, LocalSend) start on demand, unload when turned off, and run over LAN (Windows' Wi-Fi / Ethernet, or the `nekodrop` virtual adapter in Concurrent mode).
+- **Huawei Share** is compiled separately as `nekodrop-huaweishare.exe` because of its GPL-3.0 license.
 
 ### 5. Bluetooth: saying hello
 
@@ -103,12 +116,12 @@ In Concurrent mode, interface 1's traffic is bridged to a TAP virtual adapter na
 A card can be on only one channel at a time. If your router is on 5 GHz channel 36 and AirDrop is on 149, the card hops between them: some of the time with the router, some with the iPhone. That's why:
 
 - AirDrop and internet are both slower in Concurrent mode than when one has the card alone;
-- it's fastest when the router and AirDrop share a channel (the 53 MB/s figure was measured on an Intel AX201 with high-throughput mode on);
+- it's fastest when the router and AirDrop share a channel (AX201, MT7922 and MT7925 have all reached 40–50+ MB/s with high-throughput mode on);
 - **Settings → Card & advanced → Experimental** has "Apple-style time sharing when Wi-Fi and AirDrop use different channels", which tells the iPhone when the PC is away, as macOS does. On some machines it fixes "AirDrop stops working once nekodrop joins Wi-Fi" ([#35](https://github.com/zheznanohana/nekodrop/issues/35)).
 
 ## Optional modules and the sandbox
 
-Android sharing, themes, the floating drop window and other extras are modules you can add or remove. nekodrop's own modules come with the installer; third-party ones run in a Windows sandbox and can use only the permissions listed when you install them. See [Plugins, store and themes](Plugins-Store-and-Themes-en).
+Android sharing, themes, the floating drop window and other extras are modules you can add or remove. nekodrop's own modules come with the installer; third-party plugins run in a separate process (`nekodrop-plugin-host.exe`) inside a Windows AppContainer sandbox and can use only the permissions listed when you install them. See [Plugins, store and themes](Plugins-Store-and-Themes-en).
 
 ## Giving the card back
 

@@ -6,8 +6,8 @@
 //! against Rust `nekodrop-service.exe` line-for-line.
 
 use crate::card_catalog::{
-    ax211_bz_profile, builtin_profiles, manual_models, manual_profile, match_active,
-    AdapterProfile, ManualModel,
+    ax211_bz_profile, be201_arl_profile, builtin_profiles, manual_models, manual_profile,
+    match_active, AdapterProfile, ManualModel,
 };
 use crate::radio_backends::{build_radio_launch, supported_options, RadioOptions, RadioStart};
 use nekodrop_contracts::radio_manifest::RadioBus;
@@ -57,6 +57,7 @@ pub fn lines() -> Vec<String> {
         profiles.push(p);
     }
     profiles.push(ax211_bz_profile());
+    profiles.push(be201_arl_profile());
     for m in manual_models() {
         if let Some(p) = manual_profile(&manual_id(&m), m.key) {
             profiles.push(p);

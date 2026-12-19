@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Peer discovery (`Looking`: mDNS browse, `/Discover` probing, WinRT BLE
 //! beacon coordination) and outgoing transfer orchestration (`Sending` with
-//! pre-`/Ask` retries and receiver-follow).
+//! pre-`/Ask` retries).
 
 use crate::beacon::Beacon;
 use crate::engine::{Events, Incoming, Settings};
@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tokio_rustls::rustls::ClientConfig;
+use tokio_rustls::rustls::{pki_types::CertificateDer, ClientConfig};
 
 pub const PEER_SILENCE: Duration = Duration::from_secs(20);
 pub const PROBE_PAUSE: Duration = Duration::from_secs(2);
@@ -67,17 +67,54 @@ struct Peer {
     port: u16,
     name: Option<String>,
     model: Option<String>,
+    // Opaque per-discovery handle. Never expose or persist the certificate.
+    target_id: String,
+    heard: Instant,
+    superseded: bool,
+    certificate: Option<CertificateDer<'static>>,
     probing: bool,
     next_probe: Instant,
     shy: bool,
     fail_count: u32,
 }
 
+impl Peer {
+    fn refresh(&mut self, address: Ipv6Addr, port: u16, heard: Instant) -> bool {
+        let changed = (self.address, self.port) != (address, port);
+        let returned = self.superseded && heard > self.heard;
+        self.heard = heard;
+        if !changed && !returned {
+            return false;
+        }
+        // Invalidate the old handle before probing, even if the old probe is in flight.
+        let visible = self.name.take().is_some();
+        self.address = address;
+        self.port = port;
+        self.model = None;
+        self.target_id = format!("airdrop:{}", uuid::Uuid::new_v4());
+        self.certificate = None;
+        self.superseded = false;
+        self.probing = false;
+        self.shy = false;
+        self.fail_count = 0;
+        self.next_probe = heard;
+        visible
+    }
+}
+
+struct SelectedPeer {
+    key: String,
+    endpoint: (Ipv6Addr, u16),
+    certificate: CertificateDer<'static>,
+}
+
 struct Inner {
     peers: HashMap<String, Peer>,
-    gone_names: HashMap<String, String>,
     shy_said: usize,
     hold_until: HashMap<String, Instant>,
+    // A held device can be waiting for /Ask, rotating or already finished.
+    // Only real upload progress earns a short quiet interval.
+    last_upload: Option<Instant>,
     beacon: Option<Arc<Beacon>>,
     beacon_held: bool,
     last_receiving: Instant,
@@ -98,9 +135,9 @@ impl Inner {
     fn new() -> Self {
         Inner {
             peers: HashMap::new(),
-            gone_names: HashMap::new(),
             shy_said: 0,
             hold_until: HashMap::new(),
+            last_upload: None,
             beacon: None,
             beacon_held: false,
             last_receiving: Instant::now(),
@@ -112,6 +149,58 @@ impl Inner {
             own: None,
             addr_gen: 0,
         }
+    }
+
+    fn uploading(&self, now: Instant) -> bool {
+        self.last_upload.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(750))
+    }
+
+    fn endpoint(&self, certificate: &CertificateDer<'_>) -> Option<(Ipv6Addr, u16)> {
+        self.peers.values().find(|p| p.certificate.as_ref() == Some(certificate)).map(|p| (p.address, p.port))
+    }
+
+    // Probe completion order can differ from the order of mDNS announcements.
+    // Keep the silent address as a tombstone until it expires or announces again.
+    fn publish(&mut self, key: &str, identity: sender::ReceiverIdentity, events: &Events) {
+        let heard = self.peers[key].heard;
+        let previous = self.peers.iter()
+            .find(|(_, p)| p.certificate.as_ref() == Some(&identity.certificate))
+            .map(|(k, p)| (k.clone(), p.heard));
+        if let Some((old, last)) = previous {
+            if last >= heard {
+                self.peers.get_mut(key).unwrap().superseded = true;
+                return;
+            }
+            let p = self.peers.get_mut(&old).unwrap();
+            p.superseded = true;
+            p.name = None;
+            p.certificate = None;
+            events.say("peer_gone", serde_json::json!({"id": old, "superseded": true}));
+        }
+        let p = self.peers.get_mut(key).unwrap();
+        p.certificate = Some(identity.certificate);
+        p.name = Some(identity.name);
+        p.model = identity.model;
+        events.say("peer", serde_json::json!({
+            "id": key, "targetId": p.target_id, "name": p.name,
+            "model": p.model, "address": p.address.to_string(),
+        }));
+    }
+
+    // Existing clients pass a peer id (usually an AWDL address). Callers
+    // retaining a selection across events can pass the event's targetId in
+    // the same field, so an expired selection fails even on older engines.
+    fn selected(&self, id: &str) -> Option<SelectedPeer> {
+        let (key, peer) = if id.starts_with("airdrop:") {
+            self.peers.iter().find(|(_, p)| p.target_id == id)?
+        } else {
+            self.peers.get_key_value(id)?
+        };
+        Some(SelectedPeer {
+            key: key.clone(),
+            endpoint: (peer.address, peer.port),
+            certificate: peer.certificate.clone()?,
+        })
     }
 
     /// A window opened while the search was still on (it lasts 90 s after the last
@@ -184,34 +273,8 @@ impl Looking {
         }
     }
 
-    pub fn peer(&self, key: &str) -> Option<(Ipv6Addr, u16)> {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.peers.get(key).filter(|p| p.name.is_some()).map(|p| (p.address, p.port))
-    }
-
-    pub fn went_away(&self, key: &str) -> bool {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).gone_names.contains_key(key)
-    }
-
-    pub async fn find(&self, key: &str, wait: Duration) -> Option<(Ipv6Addr, u16)> {
-        let deadline = Instant::now() + wait;
-        loop {
-            {
-                let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(p) = g.peers.get(key).filter(|p| p.name.is_some()) {
-                    return Some((p.address, p.port));
-                }
-                if let Some(name) = g.gone_names.get(key) {
-                    if let Some(other) = g.peers.values().find(|p| p.name.as_deref() == Some(name.as_str())) {
-                        return Some((other.address, other.port));
-                    }
-                }
-            }
-            if Instant::now() >= deadline || !self.wanted.load(Ordering::Acquire) {
-                return None;
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
+    fn peer(&self, certificate: &CertificateDer<'_>) -> Option<(Ipv6Addr, u16)> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).endpoint(certificate)
     }
 
     pub fn keep_alive(&self, key: &str, dur: Duration) {
@@ -254,6 +317,7 @@ impl Looking {
     }
 
     pub fn repulse_beacon(&self, reason: Option<&str>) -> bool {
+        if self.incoming.busy() { return false; }
         let now = Instant::now();
         let (beacon, label) = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -464,9 +528,10 @@ async fn run_looking(
     inner: Arc<Mutex<Inner>>,
 ) {
     if let Some(fixed_peers) = fixed {
+        let fixed_peers = fixed_peers.into_iter().map(|(k, (a, p))| (k, (a, p, Instant::now()))).collect();
         events.say("looking", serde_json::json!({"on": true, "beacon": false, "why": "test receivers"}));
         loop {
-            reconcile(&fixed_peers, incoming.receiving_for().is_some(), scope, &stop_rx, &events, &tls, &inner);
+            reconcile(&fixed_peers, &incoming, scope, &stop_rx, &events, &tls, &inner);
             tokio::select! {
                 _ = tokio::time::sleep(QUERY_PERIOD) => {}
                 _ = stop_rx.changed() => break,
@@ -477,14 +542,9 @@ async fn run_looking(
 
     let own = netif::link_local_address(scope);
     inner.lock().unwrap_or_else(|e| e.into_inner()).own = own;
-    let mut browser = match Browser::new(SERVICE_TYPE, scope, own) {
-        Ok(b) => b,
-        Err(e) => {
-            log::warn!("cannot look for receivers: {e}");
-            events.say("looking", serde_json::json!({"on": false, "why": e.to_string()}));
-            return;
-        }
-    };
+    let Some(mut browser) = crate::mdns::open_when_ready(&mut stop_rx, || {
+        Browser::new(SERVICE_TYPE, scope, own)
+    }).await else { return };
 
     let beacon = tokio::task::block_in_place(|| Arc::new(Beacon::acquire(true)));
     let beacon_on = beacon.on;
@@ -500,13 +560,17 @@ async fn run_looking(
     );
 
     loop {
-        let own_now = inner.lock().unwrap_or_else(|e| e.into_inner()).own;
+        let (own_now, uploading) = {
+            let g = inner.lock().unwrap_or_else(|e| e.into_inner());
+            (g.own, g.uploading(Instant::now()))
+        };
         if let Some(a) = own_now.filter(|a| Some(*a) != browser.own()) {
             let old = browser.own();
             browser.set_own(a, old);
         }
+        let bulk = uploading || incoming.receiving_for().is_some();
         tokio::select! {
-            _ = browser.poll() => {}
+            _ = browser.poll_during_transfer(bulk) => {}
             _ = stop_rx.changed() => break,
         }
         if *stop_rx.borrow() {
@@ -514,20 +578,22 @@ async fn run_looking(
         }
         // #431: an interface that stopped working lists nobody; its old peers
         // go away instead of being probed over a dead link.
-        let located: HashMap<String, (Ipv6Addr, u16)> = if browser.link_faulted() {
+        let located: HashMap<String, (Ipv6Addr, u16, Instant)> = if browser.link_faulted() {
             HashMap::new()
         } else {
             browser
                 .instances
-                .devices(PEER_SILENCE)
+                .recent_devices(PEER_SILENCE)
                 .into_iter()
-                .map(|(a, p)| (a.to_string(), (a, p)))
+                .map(|(a, (heard, p))| (a.to_string(), (a, p, heard)))
                 .collect()
         };
-        reconcile(&located, incoming.receiving_for().is_some(), scope, &stop_rx, &events, &tls, &inner);
+        reconcile(&located, &incoming, scope, &stop_rx, &events, &tls, &inner);
         yield_beacon(&inner, &incoming);
-        repulse_pending(&inner);
-        wake_again_unanswered(&inner);
+        if !uploading && !incoming.busy() {
+            repulse_pending(&inner);
+            wake_again_unanswered(&inner);
+        }
     }
 
     let was_held = inner.lock().unwrap_or_else(|e| e.into_inner()).beacon_held;
@@ -545,8 +611,8 @@ async fn run_looking(
 }
 
 fn reconcile(
-    located: &HashMap<String, (Ipv6Addr, u16)>,
-    receiving: bool,
+    located: &HashMap<String, (Ipv6Addr, u16, Instant)>,
+    incoming: &Arc<Incoming>,
     scope: u32,
     stop_rx: &watch::Receiver<bool>,
     events: &Arc<Events>,
@@ -554,6 +620,7 @@ fn reconcile(
     inner: &Arc<Mutex<Inner>>,
 ) {
     let now = Instant::now();
+    let receiving = incoming.busy();
     let (gone, probes, shy) = {
         let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
         g.hold_until.retain(|_, &mut t| now < t);
@@ -562,7 +629,7 @@ fn reconcile(
         for k in held_keys {
             if let std::collections::hash_map::Entry::Vacant(e) = effective.entry(k) {
                 if let Some(p) = g.peers.get(e.key()) {
-                    e.insert((p.address, p.port));
+                    e.insert((p.address, p.port, p.heard));
                 }
             }
         }
@@ -574,37 +641,34 @@ fn reconcile(
             .collect();
         let mut gone = Vec::new();
         for k in gone_keys {
-            if let Some(old) = g.peers.remove(&k) {
-                if let Some(name) = old.name {
-                    g.gone_names.insert(k.clone(), name);
-                    gone.push(k);
-                }
+            if g.peers.remove(&k).is_some_and(|p| p.name.is_some()) {
+                gone.push(k);
             }
         }
         let mut probes = Vec::new();
-        for (key, &(address, port)) in &effective {
+        for (key, &(address, port, heard)) in &effective {
             let p = g.peers.entry(key.clone()).or_insert_with(|| Peer {
                 address,
                 port,
                 name: None,
                 model: None,
+                target_id: format!("airdrop:{}", uuid::Uuid::new_v4()),
+                heard,
+                superseded: false,
+                certificate: None,
                 probing: false,
                 next_probe: now,
                 shy: false,
                 fail_count: 0,
             });
-            let endpoint_changed = p.address != address || p.port != port;
-            p.address = address;
-            p.port = port;
-            if endpoint_changed && p.name.is_none() {
-                p.fail_count = 0;
-                p.next_probe = now;
+            if p.refresh(address, port, heard) {
+                gone.push(key.clone());
             }
             // No background /Discover while a transfer comes in: it shares the
             // one AWDL channel with the upload (#446).
-            if !receiving && p.name.is_none() && !p.probing && now >= p.next_probe {
+            if !receiving && !p.superseded && p.name.is_none() && !p.probing && now >= p.next_probe {
                 p.probing = true;
-                probes.push((key.clone(), address, port));
+                probes.push((key.clone(), p.target_id.clone(), address, port));
             }
         }
         let shy = g.peers.values().filter(|p| p.shy).count();
@@ -616,13 +680,14 @@ fn reconcile(
     }
     say_shy(events, inner, shy);
 
-    for (key, addr, port) in probes {
+    for (key, target_id, addr, port) in probes {
         let events = events.clone();
         let tls = tls.clone();
         let inner = inner.clone();
         let stop = stop_rx.clone();
+        let incoming = incoming.clone();
         tokio::spawn(async move {
-            probe_peer(key, addr, port, scope, stop, events, tls, inner).await;
+            probe_peer(key, target_id, addr, port, scope, stop, events, tls, inner, incoming).await;
         });
     }
 }
@@ -658,6 +723,7 @@ fn forget_failures(inner: &Arc<Mutex<Inner>>) {
 #[allow(clippy::too_many_arguments)]
 async fn probe_peer(
     key: String,
+    target_id: String,
     address: Ipv6Addr,
     port: u16,
     scope: u32,
@@ -665,6 +731,7 @@ async fn probe_peer(
     events: Arc<Events>,
     tls: Arc<ClientConfig>,
     inner: Arc<Mutex<Inner>>,
+    incoming: Arc<Incoming>,
 ) {
     // iOS sharingd often drops the first /Discover right after a BLE wake and
     // answers a second TLS connection within ~100 ms (patch-engine.py: fast
@@ -689,14 +756,14 @@ async fn probe_peer(
                 _ = stop.wait_for(|s| *s) => true,
             };
             addr_gen = gen_of(&inner);
-            if !stopped {
+            if !stopped && !incoming.busy() {
                 res = sender::receiver_identity(address, port, scope, tls).await;
             }
         }
     }
     let mut pulsed = false;
     let (found, is_shy, should_repulse) = match res {
-        Ok(Some((name, model))) => (Some((name, model)), false, false),
+        Ok(Some(identity)) => (Some(identity), false, false),
         Ok(None) => (None, true, false),
         Err(ProbeError::Unwilling(e)) => {
             log::info!("a receiver at {address} refuses this computer: {e}");
@@ -709,13 +776,13 @@ async fn probe_peer(
             (None, false, refused)
         }
     };
-    if should_repulse {
+    if should_repulse && !incoming.busy() {
         let b = inner.lock().unwrap_or_else(|e| e.into_inner()).beacon.clone();
         if let Some(b) = b.filter(|b| b.on) {
             let allow = {
                 let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
                 let now = Instant::now();
-                if !g.beacon_held && g.last_repulse.is_none_or(|t| now.duration_since(t) >= BEACON_REPULSE_COOLDOWN) {
+                if !g.uploading(now) && !g.beacon_held && g.last_repulse.is_none_or(|t| now.duration_since(t) >= BEACON_REPULSE_COOLDOWN) {
                     g.last_repulse = Some(now);
                     true
                 } else {
@@ -729,11 +796,12 @@ async fn probe_peer(
             }
         }
     }
-    let emit = {
+    {
         let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
         let stopped = *stop_rx.borrow();
         let g_addr_gen = g.addr_gen;
-        if let Some(p) = g.peers.get_mut(&key) {
+        // An old probe can finish after the address has been rediscovered.
+        if let Some(p) = g.peers.get_mut(&key).filter(|p| p.target_id == target_id) {
             p.probing = false;
             p.shy = is_shy;
             if found.is_none() && g_addr_gen != addr_gen {
@@ -743,31 +811,12 @@ async fn probe_peer(
             } else {
                 p.next_probe = Instant::now() + probe_pause(p, found.is_some(), is_shy, pulsed);
             }
-            if let Some((name, model)) = found {
+            if let Some(identity) = found {
                 if !stopped && p.address == address && p.port == port {
-                    p.name = Some(name.clone());
-                    p.model = model.clone();
-                    Some((name, model))
-                } else {
-                    None
+                    g.publish(&key, identity, &events);
                 }
-            } else {
-                None
             }
-        } else {
-            None
         }
-    };
-    if let Some((name, model)) = emit {
-        events.say(
-            "peer",
-            serde_json::json!({
-                "id": key,
-                "name": name,
-                "model": model,
-                "address": address.to_string(),
-            }),
-        );
     }
 }
 
@@ -810,18 +859,19 @@ impl Sending {
                 serde_json::json!({"id": key, "state": "failed", "reason": reason, "detail": detail}),
             );
         };
-        let (peer, went_away) = {
-            let l = self.looking.lock().await;
-            (l.peer(&peer_key), l.went_away(&peer_key))
-        };
         let Some(scope) = scope else {
             fail("gone", None);
             return;
         };
-        if peer.is_none() && !went_away {
+        let selected = {
+            let l = self.looking.lock().await;
+            let g = l.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.selected(&peer_key)
+        };
+        let Some(SelectedPeer { key: peer_key, endpoint: peer, certificate }) = selected else {
             fail("gone", None);
             return;
-        }
+        };
         let (valid_urls, files): (Option<Vec<String>>, Vec<OutgoingFile>) = match urls {
             Some(u) if !u.is_empty() => match sender::outgoing_urls(&u) {
                 Ok(v) => (Some(v), Vec::new()),
@@ -838,17 +888,21 @@ impl Sending {
                 }
             },
         };
-        let total = if valid_urls.is_some() { 0 } else { sender::archive_bytes(&files) };
-        let looking_for_cb = self.looking.clone();
+        let total = sender::payload_bytes(&files);
+        let upload_state = self.looking.lock().await.inner.clone();
         let pk_cb = peer_key.clone();
         let watch = SendWatch::new(
             self.events.clone(),
             key.clone(),
             total,
+            certificate,
             Box::new(move || {
-                if let Ok(l) = looking_for_cb.try_lock() {
-                    l.keep_alive(&pk_cb, Duration::from_secs(6));
-                }
+                let now = Instant::now();
+                let mut g = upload_state.lock().unwrap_or_else(|e| e.into_inner());
+                g.last_upload = Some(now);
+                let until = now + Duration::from_secs(6);
+                let held = g.hold_until.entry(pk_cb.clone()).or_insert(until);
+                *held = (*held).max(until);
             }),
         );
         self.watches.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), watch.clone());
@@ -874,7 +928,7 @@ impl Sending {
 async fn run_send(
     watch: Arc<SendWatch>,
     peer_key: String,
-    initial_peer: Option<(Ipv6Addr, u16)>,
+    mut target: (Ipv6Addr, u16),
     files: Vec<OutgoingFile>,
     urls: Option<Vec<String>>,
     file_icon: Option<Vec<u8>>,
@@ -887,28 +941,6 @@ async fn run_send(
     looking.lock().await.keep_alive(&peer_key, Duration::from_secs(15));
     watch.state("asking", None, None, None);
     let mut sent_ok = false;
-
-    let mut target = match initial_peer {
-        Some(p) => p,
-        None => {
-            let found = {
-                // Clone inner state and run follow wait without holding the mutex across awaits.
-                let (inner, wanted) = {
-                    let l = looking.lock().await;
-                    (l.inner.clone(), l.wanted.clone())
-                };
-                wait_for_peer(&inner, &wanted, &peer_key, FOLLOW_DURATION).await
-            };
-            match found {
-                Some(p) => p,
-                None => {
-                    watch.state("failed", None, Some("gone"), None);
-                    finish_send(&watch.key, &peer_key, false, &looking, &watches).await;
-                    return;
-                }
-            }
-        }
-    };
 
     let sender_name = settings.lock().unwrap_or_else(|e| e.into_inner()).name.clone();
     let retry_deadline = Instant::now() + PRE_ASK_RETRY_WINDOW;
@@ -955,7 +987,7 @@ async fn run_send(
                 watch.state("cancelled", None, None, None);
                 break;
             }
-            if let Some(fresh) = looking.lock().await.peer(&peer_key) {
+            if let Some(fresh) = looking.lock().await.peer(&watch.receiver) {
                 target = fresh;
             }
             continue;
@@ -969,6 +1001,10 @@ async fn run_send(
                 if sent_ok {
                     looking.lock().await.repulse_beacon(Some("post_send"));
                 }
+                break;
+            }
+            Err(DeliverError::ReceiverChanged) => {
+                watch.state("failed", None, Some("receiver_changed"), None);
                 break;
             }
             Err(DeliverError::Cancelled) => {
@@ -999,7 +1035,7 @@ async fn run_send(
                         watch.state("cancelled", None, None, None);
                         break;
                     }
-                    if let Some(fresh) = looking.lock().await.peer(&peer_key) {
+                    if let Some(fresh) = looking.lock().await.peer(&watch.receiver) {
                         target = fresh;
                     }
                     continue;
@@ -1015,7 +1051,7 @@ async fn run_send(
                         watch.state("cancelled", None, None, None);
                         break;
                     }
-                    if let Some(fresh) = looking.lock().await.peer(&peer_key) {
+                    if let Some(fresh) = looking.lock().await.peer(&watch.receiver) {
                         target = fresh;
                     }
                     continue;
@@ -1026,7 +1062,7 @@ async fn run_send(
                         let l = looking.lock().await;
                         (l.inner.clone(), l.wanted.clone())
                     };
-                    if let Some(fresh) = wait_for_peer(&inner, &wanted, &peer_key, FOLLOW_DURATION).await {
+                    if let Some(fresh) = wait_for_peer(&inner, &wanted, &watch.receiver, target, FOLLOW_DURATION).await {
                         if fresh != target {
                             log::info!("receiver came back on port {}; sending again", fresh.1);
                             target = fresh;
@@ -1049,7 +1085,7 @@ async fn run_send(
                         let l = looking.lock().await;
                         (l.inner.clone(), l.wanted.clone())
                     };
-                    if let Some(fresh) = wait_for_peer(&inner, &wanted, &peer_key, FOLLOW_DURATION).await {
+                    if let Some(fresh) = wait_for_peer(&inner, &wanted, &watch.receiver, target, FOLLOW_DURATION).await {
                         if fresh != target {
                             log::info!("receiver came back on port {}; sending again", fresh.1);
                             target = fresh;
@@ -1079,20 +1115,16 @@ async fn run_send(
 async fn wait_for_peer(
     inner: &Arc<Mutex<Inner>>,
     wanted: &Arc<AtomicBool>,
-    key: &str,
+    certificate: &CertificateDer<'_>,
+    failed: (Ipv6Addr, u16),
     wait: Duration,
 ) -> Option<(Ipv6Addr, u16)> {
     let deadline = Instant::now() + wait;
     loop {
         {
             let g = inner.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(p) = g.peers.get(key).filter(|p| p.name.is_some()) {
-                return Some((p.address, p.port));
-            }
-            if let Some(name) = g.gone_names.get(key) {
-                if let Some(other) = g.peers.values().find(|p| p.name.as_deref() == Some(name.as_str())) {
-                    return Some((other.address, other.port));
-                }
+            if let Some(endpoint) = g.endpoint(certificate).filter(|&e| e != failed) {
+                return Some(endpoint);
             }
         }
         if Instant::now() >= deadline || !wanted.load(Ordering::Acquire) {
@@ -1124,17 +1156,115 @@ async fn finish_send(
 mod tests {
     use super::*;
 
+    #[test]
+    fn discovery_only_backs_off_for_recent_payload_not_offer_or_post_send_hold() {
+        let mut g = Inner::new();
+        let now = Instant::now();
+        g.hold_until.insert("peer".into(), now + Duration::from_secs(15));
+        assert!(!g.uploading(now));
+        g.last_upload = Some(now);
+        assert!(g.uploading(now + Duration::from_millis(500)));
+        assert!(!g.uploading(now + Duration::from_millis(750)));
+    }
+
     fn peer() -> Peer {
         Peer {
             address: Ipv6Addr::LOCALHOST,
             port: 8770,
             name: None,
             model: None,
+            target_id: format!("airdrop:{}", uuid::Uuid::new_v4()),
+            heard: Instant::now(),
+            superseded: false,
+            certificate: None,
             probing: false,
             next_probe: Instant::now(),
             shy: false,
             fail_count: 0,
         }
+    }
+
+    fn identity(byte: u8) -> sender::ReceiverIdentity {
+        sender::ReceiverIdentity {
+            name: "Phone".into(),
+            model: None,
+            certificate: CertificateDer::from(vec![byte]),
+        }
+    }
+
+    #[test]
+    fn port_change_invalidates_a_named_peer_before_reprobe() {
+        let mut g = Inner::new();
+        let events = Events::stdout();
+        g.peers.insert("a".into(), peer());
+        g.publish("a", identity(1), &events);
+        let old = g.peers["a"].target_id.clone();
+        let p = g.peers.get_mut("a").unwrap();
+        p.probing = true;
+        assert!(p.refresh(p.address, 8999, Instant::now()));
+        assert!(!p.probing && p.name.is_none() && p.certificate.is_none());
+        assert!(g.selected(&old).is_none() && g.selected("a").is_none());
+        g.publish("a", identity(2), &events);
+        assert_eq!(g.selected("a").unwrap().certificate.as_ref(), &[2]);
+        assert!(g.selected(&old).is_none());
+        assert!(g.endpoint(&identity(1).certificate).is_none());
+    }
+
+    #[tokio::test]
+    async fn rotation_follows_the_certificate_even_when_the_old_address_is_held() {
+        let events = Events::stdout();
+        let mut g = Inner::new();
+        let old = peer();
+        let mut new = peer();
+        new.address = "fe80::2".parse().unwrap();
+        new.heard = old.heard + Duration::from_secs(1);
+        g.peers.insert("old".into(), old.clone());
+        g.peers.insert("new".into(), new.clone());
+        g.publish("old", identity(1), &events);
+        let selected = g.selected("old").unwrap();
+        g.hold_until.insert("old".into(), new.heard);
+        let inner = Arc::new(Mutex::new(g));
+        let wanted = Arc::new(AtomicBool::new(true));
+        let wait = |duration| wait_for_peer(&inner, &wanted, &selected.certificate, selected.endpoint, duration);
+        assert!(wait(Duration::ZERO).await.is_none());
+        inner.lock().unwrap().publish("new", identity(1), &events);
+        assert_eq!(wait(Duration::ZERO).await, Some((new.address, new.port)));
+        let mut g = inner.lock().unwrap();
+        assert!(g.selected(&old.target_id).is_none());
+        assert!(g.peers["old"].superseded);
+        // A late probe for a cached address cannot displace the fresher one.
+        g.peers.insert("late".into(), old);
+        g.publish("late", identity(1), &events);
+        assert!(g.selected("late").is_none());
+        assert!(g.selected("new").is_some());
+    }
+
+    #[tokio::test]
+    async fn selection_expires_instead_of_following_a_namesake_or_reused_address() {
+        let twin = |byte| {
+            let mut p = peer();
+            p.name = Some("Phone".into());
+            p.certificate = Some(CertificateDer::from(vec![byte]));
+            p
+        };
+        let mut g = Inner::new();
+        g.peers.insert("a".into(), twin(1));
+        g.peers.insert("b".into(), twin(2));
+        let handle = g.peers["b"].target_id.clone();
+        let chosen = g.selected(&handle).unwrap();
+        assert_eq!(chosen.key, "b");
+        assert_eq!(chosen.certificate.as_ref(), &[2]);
+        g.peers.remove("b");
+        assert!(g.selected("b").is_none());
+        assert!(g.selected(&handle).is_none());
+        let inner = Arc::new(Mutex::new(g));
+        let wanted = Arc::new(AtomicBool::new(true));
+        assert!(wait_for_peer(&inner, &wanted, &chosen.certificate, chosen.endpoint, Duration::ZERO).await.is_none());
+
+        let mut g = inner.lock().unwrap();
+        g.peers.insert("b".into(), twin(3));
+        assert!(g.selected(&handle).is_none());
+        assert_ne!(g.selected("b").unwrap().certificate, chosen.certificate);
     }
 
     #[test]
@@ -1200,6 +1330,10 @@ mod tests {
             port: 1,
             name: None,
             model: None,
+            target_id: format!("airdrop:{}", uuid::Uuid::new_v4()),
+            heard: Instant::now(),
+            superseded: false,
+            certificate: None,
             probing: false,
             next_probe: t0,
             shy: false,

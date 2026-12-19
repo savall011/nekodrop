@@ -30,6 +30,9 @@ public enum ChipKind
     /// <summary>Realtek RTL8832CU (USB, C8852C die): the same devourer radio over WinUSB,
     /// nekodrop-radio-rtl.exe --usb vid:pid. Monitor and inject only.</summary>
     Rtl8852Usb,
+    /// <summary>Realtek RTL8821CU (USB, 0BDA:C820, Jaguar2 C8821C, 1T1R): the RTL devourer radio
+    /// over WinUSB, nekodrop-radio-rtl.exe --usb vid:pid. Monitor and inject only.</summary>
+    Rtl8821Usb,
     /// <summary>Realtek RTL8922AE: nekodrop-radio-rtw89.exe (rtw89radio/). Monitor and inject only.</summary>
     Rtw89,
     /// <summary>MediaTek MT7902: nekodrop-radio-mt.exe (mtradio/, from Linux mt76), 5 GHz host station.</summary>
@@ -156,6 +159,8 @@ public interface IVendorBackend
     RadioVendor Vendor { get; }
     /// <summary>PCI vendor ID ("8086").</summary>
     string VendorId { get; }
+    /// <summary>PCI vendor IDs of adapters shipping this vendor's chips (e.g. ITTIM "0B48" for MT7922).</summary>
+    IReadOnlyList<string> PciVendorIds => [VendorId];
     /// <summary>USB vendor IDs of the adapters this vendor's chips ship in: the brand's VID
     /// ("2357" for TP-Link), which is not the chip maker's PCI vendor ID.</summary>
     IReadOnlyList<string> UsbVendorIds => [];
@@ -177,7 +182,7 @@ public static class RadioBackends
     public static RadioVendor VendorOf(ChipKind chip) => chip switch
     {
         ChipKind.Iwx => RadioVendor.Intel,
-        ChipKind.Rtl8852 or ChipKind.Rtl8852Usb or ChipKind.Rtw89 => RadioVendor.Realtek,
+        ChipKind.Rtl8852 or ChipKind.Rtl8852Usb or ChipKind.Rtl8821Usb or ChipKind.Rtw89 => RadioVendor.Realtek,
         ChipKind.Mt7902 or ChipKind.Mt7925 or ChipKind.Mt792x or ChipKind.Mt7927 => RadioVendor.MediaTek,
         _ => throw new NotSupportedException($"no vendor for chip {chip}"),
     };

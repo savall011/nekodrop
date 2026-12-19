@@ -32,11 +32,58 @@ internal static class RelaySelfTest
             File.WriteAllBytes(video, [2]);
             File.WriteAllText(Path.Combine(folder.FullName, "web.url"), "[InternetShortcut]\nURL=https://example.org/");
 
+            var notes = Path.Combine(folder.FullName, "notes.txt");
+            var link = Path.Combine(folder.FullName, "link.txt");
+            var shortcut = Path.Combine(folder.FullName, "link.webloc");
+            const string wiki = "https://en.wikipedia.org/wiki/Function_(mathematics)";
+            File.WriteAllText(notes, $"Meeting notes: {wiki} read before Friday");
+            File.WriteAllText(link, $" {wiki}\r\n");
+            File.WriteAllText(shortcut, """
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist><dict><key>Other</key><string>https://example.org/other</string>
+                <key>URL</key><string>https://example.org/?a=1&amp;b=2</string></dict></plist>
+                """);
+            var share = Path.Combine(folder.FullName, "share.TXT");
+            var multiple = Path.Combine(folder.FullName, "multiple.txt");
+            File.WriteAllText(share, "【标题】 https://b23.tv/xxxx");
+            File.WriteAllText(multiple, $"{wiki}\nhttps://example.org/");
+            var mixed = Relay.FilesToForward(folder.FullName,
+                ["notes.txt", "link.txt", "share.TXT", "multiple.txt", "link.webloc", "web.url"],
+                new Dictionary<string, string>());
+            if (!mixed.Files.SequenceEqual([notes, link, share, multiple]) || !mixed.Temp.SequenceEqual(mixed.Files) ||
+                TransferHistory.TryReadUrlFile(share) != "" ||
+                TransferHistory.TryReadUrlFile(multiple) != "" ||
+                TransferHistory.TryReadUrlFile(link) != wiki ||
+                TransferHistory.TryReadUrlFile(shortcut) != "https://example.org/?a=1&b=2")
+                throw new InvalidOperationException("Relay must keep text attachments and preserve exact shortcut URLs");
+            File.WriteAllText(shortcut, "<plist><dict><key>Other</key><string>https://example.org/</string></dict></plist>");
+            if (TransferHistory.TryReadUrlFile(shortcut) != "")
+                throw new InvalidOperationException("A webloc without a URL key must not be treated as a link");
+
             var plain = Relay.FilesToForward(folder.FullName, ["photo.jpg", "photo.mp4", "web.url", "photo.jpg"],
                 new Dictionary<string, string>());
             if (!plain.Files.SequenceEqual([still, video]) || !plain.Temp.SequenceEqual([still, video]))
                 throw new InvalidOperationException("Relay must keep both received media files, once each");
             Console.WriteLine("PASS relay forwards both same-stem media files");
+
+            var occupied = Path.Combine(folder.FullName, "photo (2).jpg");
+            Directory.CreateDirectory(occupied);
+            var oldTemp = still + ".tmp";
+            File.WriteAllText(oldTemp, "keep");
+            var outputs = new string[2];
+            Parallel.For(0, 2, i => outputs[i] = MediaHelper.SaveConvertedJpeg(folder.FullName, "photo",
+                stream => stream.WriteByte((byte)(10 + i))));
+            if (outputs[0] == outputs[1] || File.ReadAllBytes(outputs[0])[0] != 10 || File.ReadAllBytes(outputs[1])[0] != 11 ||
+                File.ReadAllBytes(still)[0] != 1 || !Directory.Exists(occupied) || File.ReadAllText(oldTemp) != "keep")
+                throw new InvalidOperationException("Concurrent JPEG conversions must preserve existing files and directories");
+            try
+            {
+                MediaHelper.SaveConvertedJpeg(folder.FullName, "broken", _ => throw new IOException("encoder failed"));
+                throw new InvalidOperationException("Expected encoding failure");
+            }
+            catch (IOException e) when (e.Message == "encoder failed") { }
+            if (Directory.GetFiles(folder.FullName, "*.tmp").Length != 1 || File.Exists(Path.Combine(folder.FullName, "broken.jpg")))
+                throw new InvalidOperationException("Failed JPEG conversion left a partial file");
 
             var heic = Path.Combine(folder.FullName, "live.heic");
             var jpg = Path.Combine(folder.FullName, "live.jpg");

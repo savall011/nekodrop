@@ -6,12 +6,16 @@
 # installer is uploaded unsigned and the job says so; nothing else changes.
 name: build
 on:
+  push:
+    branches: [feat/rust-frontend-migration, feat/gpui-native]
   workflow_dispatch:
   pull_request:
     paths:
       - '.github/workflows/build.yml'
       - 'NekoDrop.sln'
       - 'app/**'
+      - 'ui/**'
+      - 'sdk/plugin-dotnet/**'
       - 'installer/**'
       - 'driver/regproxy/regproxy_ioctl.h'
       - 'driver/regproxy/winawdl_regproxy.inf'
@@ -34,8 +38,8 @@ permissions:
   contents: read
   actions: read
 jobs:
-  rust-and-dotnet:
-    if: github.event_name == 'pull_request'
+  rust-and-sdk:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/feat/rust-frontend-migration' || github.ref == 'refs/heads/feat/gpui-native'
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
@@ -53,6 +57,14 @@ jobs:
           rustup default stable
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo --version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Compile the embedded desktop UI
+        working-directory: ui
+        run: npm ci --no-fund --no-audit && npm run typecheck && npm run build
       - name: Test Rust workspace
         run: cargo test --manifest-path rust\Cargo.toml --locked --workspace
       - name: Build Rust release binaries
@@ -80,8 +92,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\rust\target\release\nekodrop-cli.exe verify-manifests .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build .NET solution
-        run: dotnet build NekoDrop.sln -c Release
+      - name: Build and run the third-party .NET SDK tests
+        run: dotnet build NekoDrop.sln -c Release && dotnet run --no-build -c Release --project sdk/plugin-dotnet/NekoDrop.PluginSdk.Tests
+      # The comparison binary is never staged or shipped with the Rust client.
+      - name: Build the reference service for same-host parity
+        run: dotnet build app/service/NekoDrop.Service.csproj -c Release
       - name: Verify Rust vs C# --dump-radio-launches parity
         shell: pwsh
         run: |
@@ -100,6 +115,38 @@ jobs:
             }
           }
           Write-Output "PASS: --dump-radio-launches parity ($($rsOut.Count) lines identical)"
+      - name: Client self-tests and offline snapshots
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'rust/target/release/nekodrop.exe').Path
+          $tests = @(& $exe --list-selftests | Where-Object { $_ })
+          if ($LASTEXITCODE -ne 0 -or $tests.Count -ne 30 -or @($tests | Sort-Object -Unique).Count -ne 30) {
+            throw 'Expected 30 distinct client tests'
+          }
+          foreach ($name in $tests) {
+            $p = Start-Process $exe -ArgumentList $name -NoNewWindow -PassThru
+            if (!$p.WaitForExit(180000)) { $p.Kill(); throw "$name timed out" }
+            if ($p.ExitCode -ne 0) { throw "$name failed: $($p.ExitCode)" }
+          }
+          foreach ($locale in 'zh','en') {
+            $mode = if ($locale -eq 'zh') { '--light' } else { '--dark' }
+            $accent = if ($locale -eq 'zh') { 'teal' } else { 'indigo' }
+            & $exe --snapshot "build/snapshots/$locale" --lang $locale $mode --accent $accent | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Snapshot failed: $locale" }
+            $images = @(Get-ChildItem "build/snapshots/$locale" -Filter *.png | Where-Object Length -gt 0)
+            $expected = Get-Content scripts/desktop-snapshots.txt
+            $missing = @($expected | Where-Object { $_ -notin $images.BaseName })
+            if ($missing.Count) { throw "Missing snapshots ($locale): $missing" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-snapshots
+          path: build/snapshots
+          if-no-files-found: error
+      - name: Desktop migration and AppContainer transport smoke
+        env:
+          PYTHONUTF8: '1'
+        run: cargo build --manifest-path rust/Cargo.toml --workspace --locked --bins && python scripts/test-rust-transports.py --desktop
       - name: Test AirDrop loopback
         env:
           PYTHONUTF8: '1'
@@ -131,28 +178,156 @@ jobs:
       - name: Build and sign the WinUSB driver package
         shell: pwsh
         run: .\scripts\package-driver.ps1
+  # Independent Windows runners. Only this run's immutable artifact IDs
+  # feed the installer; no cached application binary is ever staged directly.
+  native-client:
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        shell: pwsh
+        run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          cache-bin: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build native release binaries
+        shell: pwsh
+        run: ./scripts/build-rust-client.ps1
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: native-client-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            rust/target/release/nekodrop-gpui.exe
+            rust/target/release/nekodrop-mcp.exe
+            rust/target/release/nekodrop-engine.exe
+            rust/target/release/nekodrop-plugin-host.exe
+            rust/target/release/nekodrop-huaweishare.exe
+            rust/target/release/nekodrop-flclash-shim.exe
+
+  apple-helpers:
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare pinned Apple ID helpers
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc,i686-pc-windows-msvc && rustup default stable
+          if ($LASTEXITCODE) { throw 'Rust toolchain installation failed' }
+          ./scripts/fetch-deps.ps1 -WirDropOnly
+          ./scripts/build-appleid.ps1 -Phase Prepare -Stage build/ci-apple
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            third_party/WirDrop
+            build/appleid-plus/crates/appleid
+            build/appleid-plus/crates/appleid-anisette
+          cache-bin: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test and build both Apple ID helpers (x64 and i686)
+        shell: pwsh
+        run: ./scripts/build-appleid.ps1 -Phase Compile -Stage build/ci-apple
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: apple-helpers-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: build/ci-apple/
+
+  workspace-tests:
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build and typecheck the reference UI for workspace tests
+        working-directory: ui
+        shell: pwsh
+        run: npm ci --no-audit --no-fund && npm run typecheck && npm run build
+      - name: Install Rust stable
+        shell: pwsh
+        run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc,i686-pc-windows-msvc && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          cache-bin: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Rust backend workspace tests
+        if: github.ref != 'refs/heads/feat/rust-frontend-migration'
+        shell: pwsh
+        run: cargo test --manifest-path rust\Cargo.toml --locked --workspace
+      - name: Build native sample module
+        shell: pwsh
+        run: cargo build --locked --manifest-path rust/Cargo.toml -p nekodrop-transfer --example folder-drop
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: folder-drop-${{ github.run_attempt }}
+          path: rust/target/debug/examples/folder-drop.exe
+          retention-days: 7
+          if-no-files-found: error
+
   installer:
+    needs: [native-client, apple-helpers, workspace-tests]
+    # Feature previews also exercise packaging and the plugin lifecycle, but
+    # must never receive the release signing token or trigger a release.
     if: github.event_name != 'pull_request'
     runs-on: windows-2025
     outputs:
       signed: ${{ steps.signed.outputs.signed }}
     env:
-      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      SIGNPATH_API_TOKEN: ${{ github.ref != 'refs/heads/feat/rust-frontend-migration' && secrets.SIGNPATH_API_TOKEN || '' }}
       SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID || '131ebbd3-886c-49e7-b0de-b8ab275c29f1' }}
       SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG || 'nekodrop' }}
       SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'test-signing' }}
       SIGNPATH_ARTIFACT_CONFIGURATION_SLUG: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'github-installer' }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-      - name: Rust (Apple ID sign-in & backend workspace)
+      - name: Require all three build artifacts
+        env:
+          CLIENT: ${{ needs.native-client.outputs.artifact }}
+          APPLE: ${{ needs.apple-helpers.outputs.artifact }}
+          SAMPLE: ${{ needs.workspace-tests.outputs.artifact }}
         shell: pwsh
         run: |
-          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc,i686-pc-windows-msvc
-          rustup default stable
-          cargo --version
+          foreach ($id in $env:CLIENT, $env:APPLE, $env:SAMPLE) {
+            if ($id -notmatch '^[1-9][0-9]*$') { throw 'Missing build artifact ID' }
+          }
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.native-client.outputs.artifact }}
+          merge-multiple: true
+          path: build/ci-client
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.apple-helpers.outputs.artifact }}
+          merge-multiple: true
+          path: build/ci-apple
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.workspace-tests.outputs.artifact }}
+          merge-multiple: true
+          path: docs/plugins/folder-drop
       - name: Inno Setup
         run: choco install innosetup --no-progress -y
       - name: Fetch dependencies
@@ -160,25 +335,25 @@ jobs:
         run: .\scripts\fetch-deps.ps1
       - name: Build
         shell: pwsh
-        run: .\scripts\build-installer.ps1
+        run: |
+          if (!(Test-Path 'docs/plugins/folder-drop/folder-drop.exe' -PathType Leaf)) { throw 'Missing native sample module' }
+          .\scripts\build-installer.ps1 -ClientBackend rust -CiRust
+          if (!(Test-Path 'build\stage\nekodrop.exe') -or !(Test-Path 'build\stage\nekodrop-plugin-host.exe')) {
+            throw 'Missing native client or plugin host'
+          }
+          $setup = @(Get-ChildItem 'build\nekodrop-*-setup.exe' -File)
+          if ($setup.Count -ne 1 -or $setup[0].Length -lt 1) { throw 'Missing or ambiguous setup artifact' }
       - name: Build and sign the WinUSB driver package (RTL8832CU USB)
+        if: github.ref != 'refs/heads/feat/rust-frontend-migration'
         shell: pwsh
         run: .\scripts\package-driver.ps1
-      - name: Rust backend workspace tests
-        shell: pwsh
-        run: cargo test --manifest-path rust\Cargo.toml --locked --workspace
-      - name: Build native sample module
-        shell: pwsh
-        run: |
-          cargo build --locked --manifest-path rust/Cargo.toml -p nekodrop-transfer --example folder-drop
-          if ($LASTEXITCODE) { throw "folder-drop failed to build" }
-          Copy-Item rust/target/debug/examples/folder-drop.exe docs/plugins/folder-drop/ -Force
       - name: Client self-tests (every entry nekodrop.exe --list-selftests names)
+        if: github.ref != 'refs/heads/feat/rust-frontend-migration'
         shell: pwsh
         run: |
           $exe = 'build\stage\nekodrop.exe'
           $tests = @(& $exe --list-selftests | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-          if ($tests.Count -lt 10) { throw "only $($tests.Count) self-tests listed" }
+          if ($tests.Count -ne 30) { throw "only $($tests.Count) self-tests listed" }
           foreach ($t in $tests) {
             $p = Start-Process $exe -ArgumentList $t -PassThru -NoNewWindow
             if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "$t hung" }
@@ -233,7 +408,7 @@ jobs:
           path: build/nekodrop-*-setup.exe
           if-no-files-found: error
       - name: Sign installer (SignPath)
-        if: env.SIGNPATH_API_TOKEN != ''
+        if: github.ref != 'refs/heads/feat/rust-frontend-migration' && env.SIGNPATH_API_TOKEN != ''
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ env.SIGNPATH_API_TOKEN }}

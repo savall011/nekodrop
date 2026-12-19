@@ -122,7 +122,7 @@
                 MouseRightButtonUp="Node_RightClick"
                 DragEnter="Node_DragEnter" DragOver="Node_DragOver" DragLeave="Node_DragLeave" Drop="Node_Drop"
                 RenderTransformOrigin="0.5,0.27" VerticalAlignment="Top"
-                AutomationProperties.Name="{Binding Name}" AutomationProperties.HelpText="{Binding Status}">
+                AutomationProperties.Name="{Binding Name}" AutomationProperties.HelpText="{Binding RadarStatus}">
           <Button.RenderTransform>
             <TransformGroup>
               <ScaleTransform x:Name="grow"/>
@@ -167,8 +167,8 @@
             </Grid>
             <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" TextAlignment="Center"
                        TextTrimming="CharacterEllipsis" Margin="2,4,2,0" ToolTip="{Binding Name}"/>
-            <TextBlock x:Name="status" Text="{Binding Status}" Style="{StaticResource StateText}" TextAlignment="Center"
-                       TextWrapping="NoWrap" Margin="-20,1,-20,0" ToolTip="{Binding Status}"/>
+            <TextBlock x:Name="status" Text="{Binding RadarStatus}" Style="{StaticResource StateText}" TextAlignment="Center"
+                       TextWrapping="NoWrap" Margin="-20,1,-20,0" ToolTip="{Binding RadarStatus}"/>
           </StackPanel>
         </Button>
 
@@ -414,7 +414,7 @@
                 <TextBlock Text="{local:T def.badge}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Accent}"/>
               </Border>
             </StackPanel>
-            <TextBlock x:Name="listStatus" Text="{Binding Status}" Style="{StaticResource StateText}" FontSize="12"/>
+            <TextBlock x:Name="listStatus" Text="{Binding RadarStatus}" Style="{StaticResource StateText}" FontSize="12"/>
           </StackPanel>
         </DockPanel>
       </Border>
@@ -497,7 +497,7 @@
         </Grid>
         <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" TextAlignment="Center" IsHitTestVisible="False"
                    TextWrapping="Wrap" LineHeight="15" LineStackingStrategy="BlockLineHeight" MaxHeight="30" Margin="0,7,0,0"/>
-        <TextBlock x:Name="tileStatus" Text="{Binding Status}" Style="{StaticResource Dim11}" TextAlignment="Center" IsHitTestVisible="False"
+        <TextBlock x:Name="tileStatus" Text="{Binding RadarStatus}" Style="{StaticResource Dim11}" TextAlignment="Center" IsHitTestVisible="False"
                    TextTrimming="CharacterEllipsis" Margin="0,1,0,0"/>
         <!-- A request: accept / decline right under the icon, like the list row -->
         <StackPanel x:Name="tileAnswer" Orientation="Vertical" HorizontalAlignment="Center" Visibility="Collapsed"

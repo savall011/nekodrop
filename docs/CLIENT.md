@@ -1,12 +1,38 @@
 # nekodrop：Windows 客户端与服务设计
 
+## 3.3.4+ 正式版（Rust + GPUI）
+
+安装包入口是 `rust/crates/nekodrop-gpui` 生成的 `nekodrop.exe`，通过共享控制器使用 `nekodrop-core` 与 `nekodrop-desktop`。GPUI 原生渲染统一侧边栏窗口与 Windows Fluent 材质（Mica / Mica Alt / Acrylic / 纯色），`nekodrop-win-shell` 处理原生托盘、快捷键、通知和拖放；统一引擎 `nekodrop-engine.exe` 负责 `NekoDropService` 与五大内置协议，华为分享（`nekodrop-huaweishare.exe`）与第三方插件宿主（`nekodrop-plugin-host.exe`）独立运行。早期 Tauri / WebView2 试验分支已弃用，不再是安装或构建依赖。下方早期的进程与设计说明仍适用于服务管道与交互原则，涉及旧版 WPF 的部分仅作历史对照。
+
+
+### 正式版与回退构建
+
+在具备构建依赖的 Windows 主机上运行以下命令之一。两条路径共用服务和协议进程，不共用客户端或暂存目录。
+
+| 用途 | 命令（PowerShell） | 暂存目录 | 产物 |
+|---|---|---|---|
+| 正式版 / 预览版，默认 | `.\scripts\build-installer.ps1 -ClientBackend rust` | `build\stage` | `nekodrop-<version>-setup.exe` |
+| 历史回退（旧版 WPF） | `.\scripts\build-installer.ps1 -ClientBackend wpf` | `build\stage-wpf` | `rollback-wpf-<version>-setup.exe` |
+
+回退构建要求 .NET 8 SDK 和 `app/` 中的原客户端源码，不依赖 WebView2。两套安装器使用同一应用 ID，不能并行安装。主线发布与预览工作流默认构建 GPUI 包（约 19 MB），如需回退也可直接下载 Releases 中的 `v3.2.0`。
+
+### 从源码运行（Windows，Rust + GPUI）
+
+```powershell
+cargo build --manifest-path rust/Cargo.toml --workspace --bins --locked
+.\rust\target\debug\nekodrop.exe --background
+```
+
+普通启动打开主窗口，传入文件路径打开待发送列表。`--snapshot DIR --lang zh --light` 走隔离的离线示例，不连接系统服务。桌面设置转换、系统操作和协议路由位于 `rust/crates/nekodrop-desktop/` 与 `rust/crates/nekodrop-gpui/`。下文涉及旧版 WPF 的部分仅作行为对照。
+
+
 目标：像 Windows 自带功能一样用 AirDrop。装一次，之后不再弹 UAC；平时 Wi-Fi 照常上网；收文件走系统通知，发文件走资源管理器右键菜单。
 
 ## 1. 进程结构
 
 ```
 ┌───────────── 用户会话 ─────────────┐        ┌──────────── 会话 0（SYSTEM）────────────┐
-│ nekodrop.exe（托盘客户端，WPF）     │ 管道   │ NekoDropService（Windows 服务）          │
+│ nekodrop.exe（Rust 托盘客户端）     │ 管道   │ NekoDropService（Windows 服务）          │
 │ · 托盘图标、发送窗口、设置          │◄──────►│ · 网卡归属：Intel 驱动 ⇄ 代理驱动         │
 │ · 系统通知（接受/拒绝）             │\\.\pipe│ · 启停 nekodrop-radio / awdld / 引擎     │
 │ · 右键“用 nekodrop 发送”入口        │\nekodrop│ · 信道/国家码策略（6 → 44/149）          │
@@ -44,7 +70,7 @@
 
 - `nekodrop-setup.exe`（Inno Setup，按机器安装）：复制文件、签名并安装代理驱动包（不自动接管网卡）、安装并启动服务、添加防火墙规则（仅 `fe80::/64`）、开始菜单快捷方式（带 AUMID，系统通知需要）、注册右键菜单和 `nekodrop:` 协议。
 - 卸载反向执行：还原网卡驱动、删除服务、防火墙规则和证书信任。
-- AirDrop 协议引擎沿用 winawdl 的 Python 实现，随安装包附带 Python 嵌入式发行版，用户不需要装 Python。
+- 协议引擎（AirDrop、OPPO 互传、小米互传、Quick Share、LocalSend）与系统服务已全部用 Rust 重写并合并为 `nekodrop-engine.exe`，不再随安装包附带 Python 或 .NET 运行时；Wi-Fi 固件在安装时按检测到的网卡按需下载并做 SHA-256 校验，安装包体积精简至约 19 MB。
 
 ## 5. 管道协议（JSON 行）
 

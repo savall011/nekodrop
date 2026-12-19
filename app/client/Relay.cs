@@ -71,7 +71,8 @@ public static class Relay
 {
     /// <summary>
     /// The files to pass on: every received file once (history may group a still with its
-    /// video), except links. A HEIC the user has converted goes on as its JPG.
+    /// video), except link shortcuts. Always send .txt files intact, even when the UI offers link actions.
+    /// A HEIC the user has converted goes on as its JPG.
     /// <c>Temp</c> is what a relay that keeps no local copy deletes: those files and the HEIC originals.
     /// </summary>
     internal static (List<string> Files, List<string> Temp) FilesToForward(
@@ -79,7 +80,8 @@ public static class Relay
     {
         var received = names.Select(name => Path.Combine(folder, name))
                             .Distinct(StringComparer.OrdinalIgnoreCase)
-                            .Where(path => string.IsNullOrEmpty(TransferHistory.TryReadUrlFile(path)))
+                            .Where(path => path.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ||
+                                           string.IsNullOrEmpty(TransferHistory.TryReadUrlFile(path)))
                             .ToList();
         var files = received.Select(path => convertedHeic.GetValueOrDefault(path, path)).ToList();
         return (files, files.Union(received, StringComparer.OrdinalIgnoreCase).ToList());

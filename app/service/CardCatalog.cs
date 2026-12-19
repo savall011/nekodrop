@@ -86,8 +86,9 @@ public static class CardCatalog
     // Killer (Rivet Networks) cards are Intel chips with Intel's driver repackaged.
     static readonly string[] IntelProviders = ["Intel", "Killer", "Rivet Networks"];
     // Intel BE200 (Bz/Gl, Wi-Fi 7, FM radio): concurrent Wi-Fi via late_listener
-    // (matching BE201) + fast-send window (--tx-window 64); no A-MPDU TX.
-    static readonly AdapterCapabilities Be200Caps = new(true, true, false, 0x2000, SupportsHotMacRotation: false);
+    // (matching BE201) + fast-send window (--tx-window 64) + A-MPDU sending (--aggregate,
+    // the BE211's MLD path from #477; measured on a BE200 with an iPhone, 2026-12-16).
+    static readonly AdapterCapabilities Be200Caps = new(true, true, true, 0x2000, SupportsHotMacRotation: false);
     // BE201 (FM radio, integrated CNVi): iwxradio creates the AWDL listener only after the
     // station associates, which is what lets the firmware run both (docs/BE200.md).
     static readonly AdapterCapabilities Be201Caps = new(true, false, false, 0x2000, SupportsHotMacRotation: false);
@@ -116,6 +117,9 @@ public static class CardCatalog
     static readonly AdapterCapabilities Rtl8852Caps = new(false, false, false, 0x10000, SupportsHotMacRotation: false);
     /* RTL8832CU (USB): monitor and inject only, and WinUSB maps no register BAR. */
     static readonly AdapterCapabilities RtlUsbCaps = new(false, false, false, 0, SupportsHotMacRotation: false);
+    /* RTL8821CU (USB, Jaguar2 C8821C): the same devourer radio over WinUSB, monitor/inject only,
+     * 1T1R, no HE80; WinUSB maps no register BAR. */
+    static readonly AdapterCapabilities Rtl8821UsbCaps = new(false, false, false, 0, SupportsHotMacRotation: false);
     static readonly string[] MediaTekProviders = ["MediaTek"];
     /* Same Connac2 / mt7921 family as MT7902: 2.4 GHz ACKed TX is unverified on
      * MT7922, so Concurrent Wi-Fi stays 5 GHz only. MT7921 (7961 / RZ608) runs
@@ -181,9 +185,16 @@ public static class CardCatalog
         new AdapterProfile("10EC", "B85B", "Realtek", "RTL8852BE", ChipKind.Rtl8852,
             Rtl8852Caps,
             ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
+        // RTL8852AE (10EC:8852): the 8852A die rides the 8852B path of the RTL radio,
+        // on demand only like the rest of the family.
+        new AdapterProfile("10EC", "8852", "Realtek", "RTL8852AE", ChipKind.Rtl8852,
+            Rtl8852Caps,
+            ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
         // Built-in Realtek RTL8922AE (rtw89radio/, nekodrop-radio-rtw89.exe):
         // AWDL monitor and inject only (on-demand), 1 MiB BAR0.
         new AdapterProfile("10EC", "8922", "Realtek", "RTL8922AE", ChipKind.Rtw89, Rtw89Caps,
+            ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
+        new AdapterProfile("10EC", "892B", "Realtek", "RTL8922AE-VS", ChipKind.Rtw89, Rtw89Caps,
             ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
         // MediaTek MT7902 (nekodrop-radio-mt.exe, ported from Linux mt76/mt7921):
         // Concurrent with a 5 GHz network (the radio's host-side station shares the
@@ -210,7 +221,9 @@ public static class CardCatalog
             ProxyInf, ProxyService, ProxyProvider, MtkRadioProviders, Active: true),
         new AdapterProfile("14C3", "7922", "MediaTek", "MT7922", ChipKind.Mt792x, MtkRadioCaps,
             ProxyInf, ProxyService, ProxyProvider, MtkRadioProviders, Active: true),
-        new AdapterProfile("14C3", "7920", "MediaTek", "MT7920", ChipKind.Mt792x, MtkRadioOnDemandCaps,
+        new AdapterProfile("0B48", "7922", "MediaTek", "MT7922", ChipKind.Mt792x, MtkRadioCaps,
+            ProxyInf, ProxyService, ProxyProvider, MtkRadioProviders, Active: true),
+        new AdapterProfile("14C3", "7920", "MediaTek", "MT7920", ChipKind.Mt792x, MtkRadioCaps,
             ProxyInf, ProxyService, ProxyProvider, MtkRadioProviders, Active: true),
         new AdapterProfile("14C3", "7961", "MediaTek", "MT7921", ChipKind.Mt792x, MtkRadioOnDemandCaps,
             ProxyInf, ProxyService, ProxyProvider, MtkRadioProviders, Active: true),
@@ -220,6 +233,11 @@ public static class CardCatalog
         // (nekodrop-radio-rtl.exe --usb 2357:0150). On demand only, and no BAR to map.
         new AdapterProfile("2357", "0150", "TP-Link", "RTL8832CU (USB)", ChipKind.Rtl8852Usb, RtlUsbCaps,
             UsbProxyInf, UsbProxyService, ProxyProvider, ["Realtek", "TP-Link"], Active: true) { Bus = UsbBus },
+        // Realtek RTL8821CU (USB 0BDA:C820, MI_02 WLAN function): Jaguar2 C8821C, 1T1R 11ac, on the
+        // same devourer radio over WinUSB (nekodrop-radio-rtl.exe --usb 0bda:c820). On demand only,
+        // 40 MHz HT MCS7/40 on 5 GHz (20 MHz on 2.4 GHz), one spatial stream, no register BAR; experimental.
+        new AdapterProfile("0BDA", "C820", "Realtek", "RTL8821CU (USB, experimental)", ChipKind.Rtl8821Usb, Rtl8821UsbCaps,
+            UsbProxyInf, UsbProxyService, ProxyProvider, ["Realtek"], Active: true) { Bus = UsbBus },
     ];
 
     /// <summary>The cards the service takes.</summary>
@@ -287,15 +305,37 @@ public static class CardCatalog
         instanceId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
         (instanceId.Length == prefix.Length || instanceId[prefix.Length] is '&' or '\\');
 
+    /// <summary>0BDA:C820 is composite: &amp;MI_02 is its WLAN function; MI_00 is
+    /// Bluetooth and any other interface must not be classified as the Wi-Fi card.</summary>
+    static bool IsRtl8821NonWlanFunction(string instanceId)
+    {
+        const string prefix = "USB\\VID_0BDA&PID_C820&MI_";
+        if (!instanceId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        var rest = instanceId.Substring(prefix.Length);
+        var cut = rest.IndexOfAny(['&', '\\']);
+        var functionId = cut >= 0 ? rest[..cut] : rest;
+        return functionId.Length == 2 && !functionId.Equals("02", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>8086:A840 on these subsystems is an AX211 (GF radio), not a BE201 (Intel's netwtw6e.inf, #383).</summary>
     static readonly System.Text.RegularExpressions.Regex Ax211BzId = new(
         @"^PCI\\VEN_8086&DEV_A840&SUBSYS_009[048C]8086(?=&|\\|$)",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     internal static readonly AdapterProfile Ax211Bz = Intel("A840", "AX211 (Bz, experimental)");
+    /// <summary>8086:7740 on these subsystems is the Wi-Fi 7 BE201 (FM radio), not the AX203/AX211 (Intel's netwtw6e.inf, #347).</summary>
+    static readonly System.Text.RegularExpressions.Regex Be201ArlId = new(
+        @"^PCI\\VEN_8086&DEV_7740&SUBSYS_00E[048C]8086(?=&|\\|$)",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    internal static readonly AdapterProfile Be201Arl = new AdapterProfile("8086", "7740", "Intel", "BE201 (experimental)", ChipKind.Iwx, Be201Caps,
+        ProxyInf, ProxyService, ProxyProvider, IntelProviders, Active: true);
     /// <summary>8086:E440 on subsystem 0094 is Intel's AX211 (GF radio), not the BE211 (WH).</summary>
     internal static readonly AdapterProfile Ax211Sc = Intel("E440", "AX211 (Panther Lake GF, experimental)");
     /// <summary>Whether the profile is the BE211 (WH radio), not the AX211 that shares 8086:E440.</summary>
     public static bool IsBe211(AdapterProfile profile) => profile.VendorId == "8086" && profile.DeviceId == "E440" && profile != Ax211Sc;
+    /// <summary>Whether the profile is the BE200: 8086:272B, or the BE200 model chosen in settings.</summary>
+    public static bool IsBe200(AdapterProfile profile) =>
+        profile.VendorId == "8086" &&
+        (string.Equals(profile.DeviceId, "272B", StringComparison.OrdinalIgnoreCase) || profile.RadioFamily == "be200");
 
     /// <summary>The profile of a card the service takes, or null (unknown, Ethernet, or listed but not active).</summary>
     public static AdapterProfile? MatchActive(string instanceId) => Classify(instanceId) is { Active: true } p ? p : null;
@@ -305,9 +345,13 @@ public static class CardCatalog
     {
         if (TryParseBusId(instanceId, out var bus, out var vendor, out var device))
         {
+            if (IsRtl8821NonWlanFunction(instanceId)) return null;
             if (MatchesPrefixId(instanceId, Ax201SofHrId)) return Ax201SofHr;
             if (MatchesPrefixId(instanceId, Ax201SofHr7A70Id)) return Ax201SofHr7A70;
             if (Ax211BzId.IsMatch(instanceId)) return Ax211Bz;
+            // Arrow Lake-H CNVi: the FM subsystem IDs are the Wi-Fi 7 BE201 (#347);
+            // everything else on 7740 stays the built-in AX203 (HR).
+            if (Be201ArlId.IsMatch(instanceId)) return Be201Arl;
             /* 8086:E440 carries the WH radio (BE211) on most Panther Lake boards and the
              * GF radio (AX211) on subsystem 0094. Both are taken now: the WH radio's Sc
              * port is in this build, so the card no longer has to be refused here. */
@@ -396,6 +440,8 @@ public static class CardCatalog
         new("mt7922", "MediaTek MT7922 / MT7921 / MT7920 (RZ616 / RZ608)", "14C3", ChipKind.Mt792x, MtkRadioCaps, MtkRadioProviders),
         new("rtl8832cu", "TP-Link RTL8832CU (USB)", "2357", ChipKind.Rtl8852Usb, RtlUsbCaps, ["Realtek", "TP-Link"])
             { Bus = UsbBus, VendorName = "TP-Link" },
+        new("rtl8821cu", "Realtek RTL8821CU (USB, experimental)", "0BDA", ChipKind.Rtl8821Usb, Rtl8821UsbCaps, ["Realtek"])
+            { Bus = UsbBus, VendorName = "Realtek" },
     ];
 
     /// <summary>
@@ -408,12 +454,12 @@ public static class CardCatalog
         var m = ManualModels.FirstOrDefault(x => x.Key == modelKey);
         if (m is null || m.Bus != bus || m.VendorId != v || (m.Key == "mt7925" && d is not ("7925" or "0717"))) return null;
         if (m.Key == "mt7927" && d is not ("7927" or "6639" or "0738")) return null;
-        if (m.Chip == ChipKind.Rtw89 && d != "8922") return null;
+        if (m.Chip == ChipKind.Rtw89 && d is not ("8922" or "892B")) return null;
         // An MT7925 or MT7927 picked as its MT7902 sibling still runs its own path (same daemon, --mt7925 / --mt7927).
         var chip = m.Chip == ChipKind.Mt7902 && d is "7925" or "0717" ? ChipKind.Mt7925
                  : m.Chip == ChipKind.Mt7902 && d is "7927" or "6639" or "0738" ? ChipKind.Mt7927 : m.Chip;
         var caps = chip == ChipKind.Mt7927 ? Mt7927Caps
-                 : chip == ChipKind.Mt792x && d is "7920" or "7961" or "0608" ? MtkRadioOnDemandCaps
+                 : chip == ChipKind.Mt792x && d is "7961" or "0608" ? MtkRadioOnDemandCaps
                  : m.Capabilities;
         var vendorName = m.VendorName != "" ? m.VendorName : v switch { "8086" => "Intel", "14C3" => "MediaTek", _ => "Realtek" };
         var (inf, service) = bus == UsbBus ? (UsbProxyInf, UsbProxyService) : (ProxyInf, ProxyService);
@@ -455,6 +501,7 @@ public static class CardCatalog
             (ChipKind.Iwx, new() { Stop = RadioStop.QuitCheckExit, EarlyFirmwareFault = true }),
             (ChipKind.Rtl8852, new() { Stop = RadioStop.ExitsOnPipeClose }),
             (ChipKind.Rtl8852Usb, new() { Stop = RadioStop.ExitsOnPipeClose }),
+            (ChipKind.Rtl8821Usb, new() { Stop = RadioStop.ExitsOnPipeClose, SingleStream = true }),
             (ChipKind.Rtw89, new() { Stop = RadioStop.QuitCheckExit }),
             (ChipKind.Mt7902, new() { Stop = RadioStop.Quit, SingleStream = true }),
             (ChipKind.Mt7925, new() { Stop = RadioStop.Quit, PanelHints = true, RestoreDriverOnFailedStart = true, PassiveChannelFallback = false,
@@ -474,11 +521,11 @@ public static class CardCatalog
               "chip start channels");
 
         // The Intel IDs checked below, plus the Ma AX211 (7E40), BE200, RTL8852CE, RTL8852BE (B852/B85B),
-        // RTL8922AE, MT7902, MT7925 and its RZ717 ID (#195), five MT7922/MT7921/MT7920 IDs, three MT7927 IDs
-        // and the RTL8832CU USB adapter: 37 active profiles.
+        // RTL8922AE (8922/892B), MT7902, MT7925 and its RZ717 ID (#195), five MT7922/MT7921/MT7920 IDs, three MT7927 IDs
+        // the RTL8832CU USB adapter, the RTL8821CU USB adapter and the RTL8852AE: 41 active profiles.
         string[] intel = ["43F0", "A0F0", "02F0", "06F0", "34F0", "3DF0", "4DF0",
                           "2723", "2725", "7A70", "7AF0", "51F0", "51F1", "54F0", "7F70", "7740", "A840", "7E40", "E440"];
-        Check(ActiveProfiles.Count == intel.Length + 18, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 18}");
+        Check(ActiveProfiles.Count == intel.Length + 22, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 22}");
         Check(AllProfiles.Count == ActiveProfiles.Count, $"{AllProfiles.Count} total profiles, expected {ActiveProfiles.Count}");
         foreach (var dev in intel)
         {
@@ -616,6 +663,21 @@ public static class CardCatalog
                   $"10EC:{dev} vendor/family/backend");
             Check(!beRtl.Capabilities.SupportsConcurrentWifi && beRtl.Capabilities.MinBarBytes == 0x10000, $"10EC:{dev} capabilities");
             Check(EffectiveMode(NetMode.Concurrent, beRtl.Capabilities) == NetMode.OnDemand, $"10EC:{dev} Concurrent not forced to OnDemand");
+        }
+        {
+            var id = @"PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00\4&1";
+            var aeRtl = MatchActive(id);
+            if (aeRtl is null) { fail.Add("10EC:8852 is not active"); }
+            else
+            {
+                Check(Classify(id) == aeRtl, "10EC:8852 Classify and MatchActive disagree");
+                Check(aeRtl.VendorName == "Realtek" && aeRtl.FamilyName == "RTL8852AE" && aeRtl.Chip == ChipKind.Rtl8852,
+                      "10EC:8852 vendor/family/backend");
+                Check(!aeRtl.Capabilities.SupportsConcurrentWifi && aeRtl.Capabilities.MinBarBytes == 0x10000, "10EC:8852 capabilities");
+                Check(EffectiveMode(NetMode.Concurrent, aeRtl.Capabilities) == NetMode.OnDemand, "10EC:8852 Concurrent not forced to OnDemand");
+                Check(MatchActive(@"PCI\VEN_10EC&DEV_885") is null && MatchActive(@"PCI\VEN_10EC&DEV_88521") is null,
+                      "10EC:8852 four-hex-digit boundary");
+            }
         }
         Check(ManualProfile(@"PCI\VEN_10EC&DEV_B852", "rtl8852be") is { Chip: ChipKind.Rtl8852, RadioFamily: null },
               "manual rtl8852be profile");
@@ -790,6 +852,59 @@ public static class CardCatalog
         Check(MatchActive(@"PCI\VEN_2357&DEV_0150") is null && MatchActive(@"USB\VID_10EC&PID_C852") is null,
               "an ID matched on the wrong bus");
 
+        // Built-in Realtek RTL8821CU (USB 0BDA:C820, MI_02 WLAN function): Jaguar2 C8821C on the
+        // same devourer radio over WinUSB, on demand only, 40 MHz on 5 GHz (HT MCS7/40), 20 MHz on
+        // 2.4 GHz, SingleStream.
+        const string rtl8821Id = @"USB\VID_0BDA&PID_C820&MI_02\7&1D92DF5B&0&0002";
+        var rtl8821 = MatchActive(rtl8821Id);
+        if (rtl8821 is null) fail.Add("0BDA:C820 (USB) is not active");
+        else
+        {
+            Check(MatchActive(@"USB\VID_0BDA&PID_C820\123456") == rtl8821, "0BDA:C820 composite device not matched");
+            Check(MatchActive(@"USB\VID_0BDA&PID_C820&MI_00\7&1D92DF5B&0&0001") is null &&
+                  Classify(@"USB\VID_0BDA&PID_C820&MI_00") is null,
+                  "0BDA:C820 Bluetooth function must not be classified as the Wi-Fi card");
+            Check(rtl8821.Bus == UsbBus && rtl8821.HardwareId == "USB\\VID_0BDA&PID_C820", $"0BDA:C820 hardware ID {rtl8821.HardwareId}");
+            Check(rtl8821.VendorName == "Realtek" && rtl8821.FamilyName == "RTL8821CU (USB, experimental)" && rtl8821.Chip == ChipKind.Rtl8821Usb,
+                  $"0BDA:C820 vendor {rtl8821.VendorName} family {rtl8821.FamilyName} backend {rtl8821.Chip}");
+            Check(rtl8821.Capabilities == Rtl8821UsbCaps && !rtl8821.Capabilities.SupportsConcurrentWifi && !rtl8821.Capabilities.SupportsFastSend &&
+                  !rtl8821.Capabilities.SupportsAggregate && rtl8821.Capabilities.MinBarBytes == 0,
+                  $"0BDA:C820 capabilities {rtl8821.Capabilities}");
+            Check(rtl8821.ProxyInfName == "nekodrop_winusb.inf" && rtl8821.ProxyInfStem == "nekodrop_winusb" &&
+                  rtl8821.ProxyService == "WinUSB" && rtl8821.ProxyProvider == "winairdrop project",
+                  $"0BDA:C820 INF {rtl8821.ProxyInfName}, service {rtl8821.ProxyService}");
+            Check(EffectiveMode(NetMode.Concurrent, rtl8821.Capabilities) == NetMode.OnDemand, "0BDA:C820 Concurrent not forced to OnDemand");
+            Check(EffectiveMode(NetMode.OnDemand, rtl8821.Capabilities) == NetMode.OnDemand, "0BDA:C820 OnDemand changed");
+            Check(EffectiveMode(NetMode.Off, rtl8821.Capabilities) == NetMode.Off, "0BDA:C820 Off changed");
+            Check(SupportedOptions(rtl8821) == RadioOptions.None, "0BDA:C820 supported options");
+            Check(IsVendorProviderMatch(rtl8821, "Realtek Semiconductor Corp."), "0BDA:C820 Realtek provider not matched");
+            Check(!IsVendorProviderMatch(rtl8821, "winairdrop project"), "proxy provider matched as the RTL8821CU's");
+            Check(SameLaunch(BuildRadioLaunch(rtl8821, 149, "", null, false, false),
+                             "nekodrop-radio-rtl.exe", "149", "--width", "40", "--usb", "0bda:c820",
+                             "--data-rate", "MCS7/40"),
+                  "RTL8821CU ch 149 launch args");
+            Check(SameLaunch(BuildRadioLaunch(rtl8821, 44, "JP", null, false, false),
+                             "nekodrop-radio-rtl.exe", "44", "--width", "40", "--usb", "0bda:c820",
+                             "--data-rate", "MCS7/40"),
+                  "RTL8821CU ch 44 launch args");
+            Check(SameLaunch(BuildRadioLaunch(rtl8821, 6, "", null, false, false),
+                             "nekodrop-radio-rtl.exe", "6", "--width", "20", "--usb", "0bda:c820"),
+                  "RTL8821CU ch 6 launch args");
+            Check(BuildRadioLaunch(rtl8821, 149, "JP", null, true, false, highThroughput: true).AwdlHe80Override is false,
+                  "RTL8821CU must not advertise HE80");
+        }
+        var m8821 = ManualProfile(@"USB\VID_0BDA&PID_C820&MI_02", "rtl8821cu");
+        Check(m8821 is { Bus: UsbBus, Chip: ChipKind.Rtl8821Usb, RadioFamily: null, VendorName: "Realtek" } &&
+              m8821.HardwareId == "USB\\VID_0BDA&PID_C820" && m8821.ProxyInfName == "nekodrop_winusb.inf" &&
+              m8821.ProxyService == "WinUSB" && m8821.Capabilities == Rtl8821UsbCaps &&
+              SameLaunch(BuildRadioLaunch(m8821, 149, "", null, false, false),
+                         "nekodrop-radio-rtl.exe", "149", "--width", "40", "--usb", "0bda:c820",
+                         "--data-rate", "MCS7/40"),
+              "manual rtl8821cu profile");
+        Check(ManualProfile(@"USB\VID_0BDA&PID_C820", "rtl8821cu") is { Chip: ChipKind.Rtl8821Usb }, "manual rtl8821cu bare hardware ID");
+        Check(ManualProfile(@"USB\VID_2357&PID_0150", "rtl8821cu") is null, "another vendor's USB adapter accepted for rtl8821cu");
+        Check(ManualProfile(@"PCI\VEN_0BDA&DEV_C820", "rtl8821cu") is null, "a PCI ID accepted for the rtl8821cu USB model");
+
         // Built-in MediaTek MT7902: active, Mt76 backend, Concurrent kept; the station
         // config and the country go to the radio, no Intel option does.
         var mt = MatchActive("PCI\\VEN_14C3&DEV_7902&SUBSYS_60401A3B&REV_00\\6&1");
@@ -865,7 +980,7 @@ public static class CardCatalog
         // Built-in MediaTek MT7922 / MT7921 / MT7920: active, MtkRadio backend, 1 MiB BAR.
         // MT7922 keeps Concurrent (5 GHz only); MT7921 (7961/0608) is forced to OnDemand (#72).
         foreach (var (dev, family, concurrent) in new[] { ("0616", "MT7922 (RZ616)", true), ("7922", "MT7922", true),
-                                                          ("7920", "MT7920", false), ("7961", "MT7921", false), ("0608", "MT7921 (RZ608)", false) })
+                                                          ("7920", "MT7920", true), ("7961", "MT7921", false), ("0608", "MT7921 (RZ608)", false) })
         {
             var id = $"PCI\\VEN_14C3&DEV_{dev}&SUBSYS_E0CD1A3B&REV_00\\4&1";
             var mtk = MatchActive(id);
@@ -945,7 +1060,7 @@ public static class CardCatalog
         foreach (var p in AllProfiles)
             // A USB adapter carries the brand's VID, which is not the chip maker's PCI vendor ID.
             Check(p.Bus == UsbBus ? RadioBackends.Vendor(p.Chip).UsbVendorIds.Contains(p.VendorId)
-                                  : RadioBackends.Vendor(p.Chip).VendorId == p.VendorId,
+                                  : RadioBackends.Vendor(p.Chip).PciVendorIds.Contains(p.VendorId),
                   $"{p.VendorId}:{p.DeviceId} chip {p.Chip} is another vendor's");
 
         // Manual models: by vendor, Intel ones pass --family, Realtek none.
@@ -1009,6 +1124,31 @@ public static class CardCatalog
                   (RadioOptions.FastUnlock | RadioOptions.CoexPlan | RadioOptions.DataPlaneAccel | RadioOptions.StationWifi6) &&
               !be201.Capabilities.SupportsHotMacRotation,
               "8086:A840 supported options");
+        // BE201 on Arrow Lake-H (8086:7740, subsystem 00E4, #347).
+        foreach (var sub in new[] { "00E08086", "00E48086", "00E88086", "00EC8086", "00e48086" })
+            Check(MatchActive($@"PCI\VEN_8086&DEV_7740&SUBSYS_{sub}&REV_00\3&1") == Be201Arl, $"8086:7740 subsystem {sub} is not BE201");
+        var bz7740Default = MatchActive(@"PCI\VEN_8086&DEV_7740");
+        foreach (var sub in new[] { "00E48087", "01108086" })
+            Check(bz7740Default is not null && MatchActive($@"PCI\VEN_8086&DEV_7740&SUBSYS_{sub}&REV_00\3&1") == bz7740Default, $"8086:7740 subsystem {sub} must stay AX203");
+        Check(MatchActive(@"PCI\VEN_8086&DEV_77400&SUBSYS_00E48086") is null, "5-digit DEV_77400 matched as 7740");
+        var arlBe201 = MatchActive(@"PCI\VEN_8086&DEV_7740&SUBSYS_00E48086&REV_00\3&1");
+        Check(arlBe201 is { FamilyName: "BE201 (experimental)", DeviceId: "7740", RadioFamily: null } &&
+              arlBe201.Capabilities == Be201Caps &&
+              EffectiveMode(NetMode.Concurrent, arlBe201.Capabilities) == NetMode.Concurrent &&
+              be201 is not null && SupportedOptions(arlBe201) == SupportedOptions(be201),
+              "8086:7740 BE201 capabilities/options must match 8086:A840 BE201");
+        Check(arlBe201 is not null && be201 is not null &&
+              SameLaunch(BuildRadioLaunch(arlBe201, 6, "", null, true, false),
+                         "nekodrop-radio.exe", "6", "--width", "20") &&
+              BuildRadioLaunch(arlBe201, 149, "JP", @"C:\run\sta.conf", true, true, true, true, true)
+                  .Args.SequenceEqual(BuildRadioLaunch(be201, 149, "JP", @"C:\run\sta.conf", true, true, true, true, true).Args),
+              "8086:7740 BE201 launch args must match 8086:A840 BE201");
+        Check(bz7740Default is not null && arlBe201 is not null &&
+              bz7740Default.Capabilities == AdapterCapabilities.IntelDefault &&
+              SupportedOptions(bz7740Default) != SupportedOptions(arlBe201) &&
+              !BuildRadioLaunch(bz7740Default, 149, "", null, true, false).Args
+                  .SequenceEqual(BuildRadioLaunch(arlBe201, 149, "", null, true, false).Args),
+              "8086:7740 AX203 default must stay unchanged");
         Check(MatchActive(@"PCI\VEN_8086&DEV_43F0") is { } ax201 &&
               SupportedOptions(ax201) ==
                   (RadioOptions.FastUnlock | RadioOptions.CoexPlan | RadioOptions.HighThroughput | RadioOptions.DataPlaneAccel | RadioOptions.StationWifi6) &&
@@ -1051,19 +1191,26 @@ public static class CardCatalog
         if (be is not null)
         {
             Check(be.Capabilities.SupportsConcurrentWifi && be.Capabilities.StationOn24GHz &&
-                  be.Capabilities.SupportsFastSend && !be.Capabilities.SupportsAggregate &&
+                  be.Capabilities.SupportsFastSend && be.Capabilities.SupportsAggregate &&
                   !be.Capabilities.SupportsHotMacRotation &&
                   be.Capabilities.MinBarBytes == 0x2000,
                   "8086:272B capabilities");
             Check(EffectiveMode(NetMode.Concurrent, be.Capabilities) == NetMode.Concurrent, "8086:272B runs Concurrent");
             Check(EffectiveMode(NetMode.OnDemand, be.Capabilities) == NetMode.OnDemand, "8086:272B OnDemand changed");
             Check(SameLaunch(BuildRadioLaunch(be, 6, "", null, true, false),
-                             "nekodrop-radio.exe", "6", "--width", "20", "--tx-window", "64", "--bz-block-ack", "--family", "be200"),
+                             "nekodrop-radio.exe", "6", "--width", "20", "--tx-window", "64", "--aggregate", "--bz-block-ack",
+                             "--family", "be200"),
                   "8086:272B on-demand launch args");
             Check(SameLaunch(BuildRadioLaunch(be, 149, "JP", @"C:\run\sta.conf", true, false),
                              "nekodrop-radio.exe", "149", "--width", "80", "--country", "JP",
-                             "--sta-config", @"C:\run\sta.conf", "--tx-window", "64", "--bz-block-ack", "--family", "be200"),
+                             "--sta-config", @"C:\run\sta.conf", "--tx-window", "64", "--aggregate", "--bz-block-ack",
+                             "--family", "be200"),
                   "8086:272B concurrent launch args");
+            Check(SameLaunch(BuildRadioLaunch(be, 149, "JP", @"C:\run\sta.conf", false, false),
+                             "nekodrop-radio.exe", "149", "--width", "80", "--country", "JP",
+                             "--sta-config", @"C:\run\sta.conf", "--tx-window", "64", "--bz-block-ack", "--family", "be200"),
+                  "8086:272B launch args with aggregation off");
+            Check(!new IwxChip().Supported(be).HasFlag(RadioOptions.HighThroughput), "8086:272B never takes --he80");
         }
         var mbe = ManualProfile(be200, "be200");
         if (mbe is null) fail.Add("manual be200 on 8086:272B refused");
@@ -1072,16 +1219,19 @@ public static class CardCatalog
             Check(mbe.Active && mbe.Chip == ChipKind.Iwx && mbe.RadioFamily == "be200",
                   $"manual be200 profile {mbe.HardwareId} {mbe.Chip} {mbe.RadioFamily}");
             Check(mbe.Capabilities.SupportsConcurrentWifi && mbe.Capabilities.StationOn24GHz &&
-                  mbe.Capabilities.SupportsFastSend && !mbe.Capabilities.SupportsAggregate &&
+                  mbe.Capabilities.SupportsFastSend && mbe.Capabilities.SupportsAggregate &&
                   !mbe.Capabilities.SupportsHotMacRotation &&
                   mbe.Capabilities.MinBarBytes == 0x2000,
                   "manual be200 capabilities");
             Check(EffectiveMode(NetMode.Concurrent, mbe.Capabilities) == NetMode.Concurrent, "be200 runs Concurrent");
             Check(SameLaunch(BuildRadioLaunch(mbe, 149, "JP", @"C:\run\sta.conf", true, true, true, true),
                              "nekodrop-radio.exe", "149", "--width", "80", "--country", "JP",
-                             "--sta-config", @"C:\run\sta.conf", "--tx-window", "64",
+                             "--sta-config", @"C:\run\sta.conf", "--tx-window", "64", "--aggregate",
                              "--fast-unlock", "--coex-plan", "--bt-coex", "1", "--bz-block-ack", "--family", "be200"),
                   "manual be200 launch args");
+            var mbeOther = ManualProfile(@"PCI\VEN_8086&DEV_9999", "be200");
+            Check(mbeOther is not null && !new IwxChip().Supported(mbeOther).HasFlag(RadioOptions.HighThroughput),
+                  "manual be200 on another device never takes --he80");
         }
 
         // Ethernet chips from the same vendors and Wi-Fi cards nekodrop does not know.

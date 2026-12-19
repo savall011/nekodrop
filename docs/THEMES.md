@@ -1,4 +1,25 @@
-# Custom & Built-in Theme Packs (`.nekotheme` v2)
+# Theme packs on the Rust + GPUI desktop (`.nekotheme`)
+
+**v3.3.4+ (Rust + GPUI Stable):** local and store `.nekotheme` packs use the same validator. GPUI natively reads supported palette tokens (light/dark accents, surfaces, borders, text), window backdrop materials (`mica`, `tabbed` / Mica Alt, `acrylic`, `solid`), and geometry tokens (such as card corner radius, also adjustable live in **Settings → General**, along with the built-in **UI font selector**) from v1/v2/v3 manifests.
+
+GPUI does **not** execute legacy WPF `styles.xaml` or experimental WebView2 `styles.css`. Keep colors, materials, and geometry in `theme.json` for portable themes that work cleanly across releases. The CSS and WPF notes below are kept for reference with legacy `v3.2.x` builds.
+
+> **中文提示（`v3.3.4+` GPUI 正式版）**：GPUI 客户端会直接复用现有 `.nekotheme`（v1/v2/v3）中的配色、窗口材质（Mica / Mica Alt / Acrylic / 纯色）与几何圆角设置，但**不再执行旧版 WPF 的 `styles.xaml` 或早期 WebView 试验版的 `styles.css`**。卡片圆角和界面字体也可以在 **设置 → 常规** 中实时调整。
+
+```json
+{"schemaVersion":3,"id":"lagoon","name":{"en":"Lagoon","zh":"海湾"},"accent":{"light":"#10776D","dark":"#75D6C7"}}
+```
+
+```powershell
+nekodrop.exe --validate-theme lagoon.nekotheme
+nekodrop.exe --snapshot preview --theme lagoon.nekotheme --lang zh --light
+```
+
+## Experimental WebView CSS reference (retired pre-GPUI branch)
+
+Earlier pre-GPUI experimental builds accepted an optional `styles.css` (`schemaVersion: 3`) with `.nd-` selectors, `url(nd-theme://assets/example.png)`, and document-local `metrics.uiFont` (`font://Display.ttf#Display`) validated by [packs.rs](../rust/crates/nekodrop-desktop/src/desktop/packs.rs). These CSS rules are ignored on GPUI.
+
+## Legacy pack reference (WPF only)
 
 Every theme in nekodrop — **all 9 built-in themes** (`system`, `colourful`, `blue`, `indigo`, `teal`, `rose`, `ink`, `comic`, **`macos`**) and every user-installed theme — runs through the same **Theme Pack v2** engine ([`app/client/Theme.cs`](../app/client/Theme.cs) + [`app/client/ThemeXamlSandbox.cs`](../app/client/ThemeXamlSandbox.cs)).
 

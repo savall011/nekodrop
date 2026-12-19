@@ -8,9 +8,9 @@ nekodrop 要支持很多开发者手上没有的网卡，**日志是修问题的
 
 任选一个入口：
 
-- 开始菜单 → **nekodrop - diagnostic report**
+- 主窗口左下角 **`ⓘ` 图标（关于与更新）** → **生成诊断报告…**（与托盘菜单共用同一套流程；需要单独收齐完整运行日志时，可点旁边的 **抓取日志**）
 - 托盘图标右键 → **生成诊断报告…**
-- 主面板底部的 **诊断报告**
+- 开始菜单 → **nekodrop - diagnostic report**
 
 会弹出管理员权限提示，请点“是”（日志和驱动状态只有管理员能读）。
 
@@ -18,12 +18,12 @@ nekodrop 要支持很多开发者手上没有的网卡，**日志是修问题的
 
 | 文件 | 内容 | 怎么用 |
 |---|---|---|
-| `nekodrop-report-<时间>.md` | 摘要：nekodrop 和 Windows 版本、网卡与驱动、最近一次 radio 启动的逐步检查、网络与蓝牙信息、发现设备的时间线、关键日志行 | **已经复制到剪贴板，直接粘贴到 issue 里** |
+| `nekodrop-report-<时间>.md` | 摘要：nekodrop 和 Windows 版本、网卡与驱动、最近一次 radio 启动的逐步检查、统一引擎 `nekodrop-engine.exe` 中 AirDrop 进程的运行状态、网络与蓝牙信息、发现设备的时间线、关键日志行（`v3.3.6+` 会自动区分历史旧日志与本次启动记录，[#545](https://github.com/zheznanohana/nekodrop/issues/545)） | **已经复制到剪贴板，直接粘贴到 issue 里** |
 | `nekodrop-logs-<时间>.txt` | 完整日志 | **拖进 issue 作为附件** |
 
 ### 报告里的隐私
 
-Wi-Fi 名称（SSID）、MAC 地址、内网 IP、用户名和电脑名都会被替换成 `<SSID-1>`、`<MAC-2>` 这样的占位符。报告只在你的电脑上生成，nekodrop 不会上传任何东西。**发出前请自己再看一眼。**
+Wi-Fi 名称（SSID）、MAC 地址、内网 IP、用户名和电脑名都会在本地被替换成 `<SSID-1>`、`<MAC-2>` 这样的占位符。报告只在你的电脑上生成，nekodrop **绝不会自动上传任何数据**。**发出前请自己再看一眼。**
 
 ### 没装 nekodrop，或者装的版本很老
 
@@ -39,7 +39,7 @@ powershell -ExecutionPolicy Bypass -File report.ps1
 
 1. 打开 <https://github.com/zheznanohana/nekodrop/issues>，先**搜一下**有没有人报过同样的问题。有的话在原 issue 下补充你的报告即可。
 2. 没有的话点 **New issue → 问题反馈 / Bug report**，按模板填写：
-   - **nekodrop 版本**：设置 → 关于与更新 里能看到；
+   - **nekodrop 版本**：主窗口左下角 `ⓘ` → **关于与更新** 里能看到（该页也直接提供问题反馈、GitHub Wiki 与 QQ 群入口）；
    - **网卡**：从下拉列表选，没有就选“其他”；
    - **发生了什么**：你做了什么、看到了什么提示、期望是什么。越具体越好，比如“同时模式、路由器 5 GHz、iPhone 15 iOS 18，iPhone 发给电脑正常，电脑发给 iPhone 卡在 30%”；
    - **诊断报告**：粘贴剪贴板里的报告，再把 `nekodrop-logs-*.txt` 拖进来。
@@ -49,12 +49,13 @@ powershell -ExecutionPolicy Bypass -File report.ps1
 
 | 场景 | 怎么拿 |
 |---|---|
+| 传输速度异常慢（排查耗时瓶颈） | `%LOCALAPPDATA%\nekodrop\airdrop-speed.log`（记录发送上传/对端确认耗时，以及 `v3.3.1+` 接收端 RX 接收、收尾、应答分段耗时与吞吐；不写入文件名、链接或设备名） |
 | Apple ID 登录失败 | 设置 → 账号 → **导出登录日志…**（已脱敏） |
 | OPPO / 一加 / 真我手机找不到（OPPO 互传） | 设置 → 互传与中继 → **扫描并导出互传诊断…**（已脱敏） |
 | 一键还原失败 | `C:\ProgramData\nekodrop\restore.log` |
 | 安装失败 | `C:\ProgramData\nekodrop\install.log` |
 
-一般情况下诊断报告已经自动收录了服务、radio、传输引擎（含蓝牙广播/暂停/恢复与第三方模块日志）、安装和还原的日志，不需要手动去找。从 v3.1.7 起，端口冲突等报错也会标明具体是哪个互传协议出错，不再笼统归到 AirDrop 名下（[#481](https://github.com/zheznanohana/nekodrop/issues/481)、[#489](https://github.com/zheznanohana/nekodrop/issues/489)）。
+一般情况下诊断报告已经自动收录了服务、radio、统一传输引擎（`nekodrop-engine.exe`，含蓝牙广播/暂停/恢复与第三方插件宿主日志）、安装和还原的日志，不需要手动去找。从 v3.1.7 起，端口冲突等报错也会标明具体是哪个互传协议出错，不再笼统归到 AirDrop 名下（[#481](https://github.com/zheznanohana/nekodrop/issues/481)、[#489](https://github.com/zheznanohana/nekodrop/issues/489)）；从 v3.3.6 起，诊断报告能识别统一引擎中的 AirDrop 进程并标出过时的历史日志（[#545](https://github.com/zheznanohana/nekodrop/issues/545)）。
 
 ## 报告里的这两行是什么意思
 

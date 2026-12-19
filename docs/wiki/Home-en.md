@@ -2,13 +2,15 @@
 
 [简体中文](Home) · English
 
-nekodrop is an open-source Windows app that lets **the Wi-Fi card already built into your laptop (or desktop) send and receive AirDrop with iPhones, iPads and Macs**. The Apple device needs no app, and the PC needs no USB dongle, no Secure Boot changes and no virtual machine.
+nekodrop is an open-source Windows app that lets **the Wi-Fi card already built into your laptop (or desktop) send and receive AirDrop with iPhones, iPads and Macs**. The Apple device needs no app, and the PC needs no USB dongle (though selected USB adapters are also supported), no Secure Boot changes and no virtual machine.
 
-It can also share with Android phones (OPPO Share, Xiaomi Share, Google Quick Share and Huawei Share, all experimental) and with devices running LocalSend.
+It can also share with Android phones (**OPPO Share**, **Xiaomi Share**, **Google Quick Share**, **Huawei Share**) and devices running **LocalSend**, plus rule-based cross-ecosystem relay.
+
+> Starting with `v3.3.4`, the Stable release uses a **native Rust + GPUI client** and a **unified Rust protocol engine** (zero .NET, zero WebView2, installer slimmed to **~19 MB**). The legacy C# WPF client stays available as `v3.2.0` on Releases.
 
 This wiki explains, in plain language, what nekodrop does, how to install it, why things like "my Windows Wi-Fi icon disappeared" happen, and what to do when something goes wrong.
 
-![The nekodrop panel, with nearby devices on the radar (Chinese interface shown)](https://raw.githubusercontent.com/zheznanohana/nekodrop/main/docs/screenshots/main-radar.png)
+![The nekodrop GPUI panel showing nearby devices on the radar (Chinese interface shown)](https://raw.githubusercontent.com/zheznanohana/nekodrop/main/docs/screenshots/gpui-home.png)
 
 ## Start here
 
@@ -30,17 +32,18 @@ This wiki explains, in plain language, what nekodrop does, how to install it, wh
 ## nekodrop in thirty seconds
 
 - **AirDrop needs the card to speak Apple's dialect.** Apple devices transfer files over a direct wireless link called AWDL. The Wi-Fi driver Windows ships doesn't speak it.
-- **So nekodrop temporarily takes over your Wi-Fi card.** It swaps the vendor's driver for a tiny proxy driver, then drives the card from its own programs, so the card can speak AWDL and (on supported cards) stay connected to your router at the same time.
-- **While nekodrop holds the card, Windows can't see a Wi-Fi card any more.** That's why the taskbar Wi-Fi icon disappears and the mobile hotspot won't start. This is expected; see [Modes](Modes-Concurrent-vs-On-Demand-en).
-- **Bluetooth has to work.** iPhones use Bluetooth to notice that a device nearby wants to AirDrop, and the PC uses Bluetooth to wake the iPhone.
-- **A new install starts with the essentials:** AirDrop and the radar view. Add OPPO Share, the floating drop window, themes and more in **Settings → Plugins**; see [Plugins, store and themes](Plugins-Store-and-Themes-en).
+- **So nekodrop temporarily takes over your Wi-Fi card.** It swaps the vendor's driver for a tiny proxy driver (or WinUSB on supported USB cards), then drives the card from its own user-mode programs so it can speak AWDL and (on supported cards) stay connected to your router at the same time.
+- **While nekodrop holds the card, Windows can't see a Wi-Fi card any more.** That's why the taskbar Wi-Fi icon disappears and the mobile hotspot won't start. This is expected — manage Wi-Fi from the **Wi-Fi** panel at the bottom of nekodrop's sidebar; see [Modes](Modes-Concurrent-vs-On-Demand-en).
+- **Bluetooth has to work.** iPhones use Bluetooth to notice nearby AirDrop devices, and the PC uses Bluetooth to wake the iPhone.
+- **A new install starts with the essentials:** AirDrop and the radar view. Turn on OPPO Share, Xiaomi Share, Quick Share, LocalSend, the floating drop window, Apple ID Plus, and more in **Settings → Plugins** (disabled modules free memory immediately); see [Plugins, store and themes](Plugins-Store-and-Themes-en).
 - **You can always undo it in one click:** Start menu → **nekodrop - restore Windows Wi-Fi** hands the card straight back to the vendor's Windows driver.
 
 ## Requirements
 
 - Windows 10 version 2004 (build 19041) or later, or Windows 11, 64-bit.
-- A [supported Wi-Fi card](Supported-Cards-en) (Intel, some MediaTek / AMD, some Realtek).
-- Bluetooth turned on and working.
+- A [supported Wi-Fi card](Supported-Cards-en) (Intel, selected MediaTek / AMD, selected Realtek PCIe / USB; LAN-share-only cards like Intel AC 3165 can also install for LAN protocols without AirDrop).
+- Bluetooth turned on and working (required for AirDrop and OPPO Share).
+- Internet access on first install (`v3.3+` downloads only your card's Wi-Fi firmware on demand and verifies its SHA-256).
 
 ## Links
 

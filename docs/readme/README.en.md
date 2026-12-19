@@ -30,8 +30,20 @@
 <p align="center">
   <a href="https://trendshift.io/repositories/374013?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-374013" target="_blank" rel="noopener noreferrer">
     <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/374013/weekly?language=C%23&amp;theme=dark"/>
+      <img src="https://trendshift.io/api/badge/trendshift/repositories/374013/weekly?language=C%23" alt="zheznanohana%2Fnekodrop | Trendshift Weekly" width="250" height="55"/>
+    </picture>
+  </a>
+  <a href="https://trendshift.io/repositories/374013?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-374013" target="_blank" rel="noopener noreferrer">
+    <picture>
       <source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23&amp;theme=dark"/>
       <img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23" alt="zheznanohana%2Fnekodrop | Trendshift" width="250" height="55"/>
+    </picture>
+  </a>
+  <a href="https://upstar.dev/r/zheznanohana/nekodrop" target="_blank" rel="noopener noreferrer">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://upstar.dev/badge/zheznanohana/nekodrop/day/windows-dark.svg"/>
+      <img alt="Upstar: #1 Riser Of The Day in Windows, November 30, 2026" src="https://upstar.dev/badge/zheznanohana/nekodrop/day/windows.svg" width="250" height="55"/>
     </picture>
   </a>
 </p>
@@ -51,41 +63,73 @@
 |---|---|---|---|
 | **Apple AirDrop** (native AWDL) | iPhone · iPad · Mac | ✅ Native | Appears directly in Apple's AirDrop sheet; up to **74.6 MB/s**; supports **Contacts Only** (Apple ID sign-in or Mac cert import) and iOS / iPadOS 26.x |
 | **OPPO Share** (experimental) | OPPO · OnePlus · realme | ✅ Native | BLE radar discovery & fast bidirectional LAN transfers on the same Wi-Fi, plus a privacy-redacted BLE diagnostic scanner (opt-in) |
-| **Xiaomi Share** (HyperOS / MIUI, experimental) | Xiaomi, Redmi, HyperOS / MIUI | ✅ Built in | Sign in to a Xiaomi account in NekoDrop once by QR. NekoDrop then uses native Lyra / mDNS for both PC → phone and phone → PC on the same LAN, with no per-transfer QR, ADB or Xiaomi PC Manager. Tested on hardware: PC → phone with Xiaomi 12S Ultra and 17 Pro Max; phone → PC with Xiaomi 12S Ultra and 17 Pro Max. QR receive remains as a fallback for legacy devices |
+| **Xiaomi Share** (HyperOS / MIUI, experimental) | Xiaomi · Redmi (HyperOS / MIUI) | ✅ Built in | Sign in to your Xiaomi account once by QR in nekodrop; afterwards PC ↔ phone transfers run natively over LAN via Lyra / mDNS with no per-transfer QR, ADB, or Xiaomi PC Manager. Verified both ways on Xiaomi 12S Ultra & 17 Pro Max; QR receive remains as a fallback for older devices |
 | **Google Quick Share** (experimental) | Pixel · Samsung · other Android phones with built-in Quick Share | ✅ Native | Bidirectional on the same LAN; verify the code on both devices before accepting. Set the phone's visibility to Everyone; no Wi-Fi Direct or contacts mode yet (opt-in; report your phone in [#128](../../../../issues/128)) |
 | **Huawei Share** (experimental) | Huawei · HarmonyOS phones and tablets | ✅ Native | Bidirectional on the same LAN; set the phone to Everyone for the first transfer. Built on [anDrop](https://github.com/TakeruF/androp)'s Huawei Share implementation (GPL-3.0); not yet tested with a Huawei device on Windows (opt-in) |
 | **LocalSend** (v2, experimental) | Android · iOS · macOS · Windows · Linux | LocalSend app on peer | Universal LAN fallback with mutual TLS client certificates, sharing the same radar and send UI as AirDrop (opt-in) |
 | **Rule-Based Cross-Ecosystem Relay** (with flow diagram) | Any pair of AirDrop ⇄ OPPO Share ⇄ LocalSend | — | Turn your Windows PC into a local zero-config bridge: define one-way or two-way per-device rules; only matching sources are auto-accepted and relayed (Quick Share and Huawei Share are not part of relay rules yet) |
 
+## Brand-New Rust + GPUI Native Frontend (v3.4.0 Stable)
+
+Starting with `v3.3.0`, nekodrop **drops the legacy C# WPF client and .NET runtime** in favor of a ground-up desktop frontend written in **Rust + GPUI**:
+
+- **Pure GPU-accelerated native UI — zero .NET, zero WebView2:** No embedded browser shell or .NET runtime overhead. The desktop client, core protocol stack, and Windows system service are now end-to-end Rust, starting faster and staying lightweight in memory.
+- **75% smaller installer (~78 MB → 19 MB):** Core protocol engines and the background service are unified into a single `nekodrop-engine.exe` binary. Wi-Fi firmware is no longer bundled for every vendor — setup fetches only the exact firmware your card needs on first install and verifies its SHA-256.
+- **Native Windows Fluent polish & unified sidebar UX:** First-class **Mica / Mica Alt / Acrylic** backdrops (respecting system transparency and High Contrast), instant System / Dark / Light switching, live card corner-radius adjustment, and custom theme packs. Home and Settings live in one expandable panel that slides cleanly away from the taskbar with non-linear animations, alongside Radar / List / Grid and a "Finder-like" AirDrop view.
+- **Rich Windows notifications:** Incoming photos render inline previews, videos extract thumbnails, and Bilibili (`b23.tv`) / YouTube links fetch titles and cover art — accept, decline, open, or copy straight from the notification.
+
+> **v3.4.4** is the current stable release. Install over your existing version to keep settings, accounts, history and plugins. The previous WPF client is still available at [v3.2.0](https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.0).
+
+## AI assistant · MCP ([v3.4.4 Stable](https://github.com/zheznanohana/nekodrop/releases/tag/v3.4.4))
+
+New installations enable read-only MCP by default. Open the lightning bolt and copy the setup prompt into your client. Ask why a phone cannot see your PC, review the offline Wiki and transfer stages, or compare temporary radio options. Try a two-PC round trip or a phone-assisted test. Connect GitHub tools to prepare an issue or a fix PR.
+
+Tune buffers in KiB, save and restore `.nekotune` profiles, or install [adapter experiments](../wiki/Experiments.md) from the store or a local file.
+
+[Client setup, permissions and testing →](../wiki/MCP-en.md)
+
 ## Highlights
 
-- **Up to 74.6 MB/s:** the native Rust AirDrop engine in v3 moved the same 846 MB file at 74.6 MB/s, about 30% faster than the old engine; on an Intel AX201, 53 MB/s both ways and 846 MB transferred in ~16 s with 0 drops on an Intel AX201, reliable back-to-back sends, and no idle BLE interference knocking unlocked iPhones off Wi-Fi ([benchmarks](#speed)).
-- **Stay online while using AirDrop:** Intel and MediaTek (MT7902 / MT7925 / MT7922) run **Concurrent mode** (Wi-Fi + AirDrop on one card); keeps your original Windows Wi-Fi MAC address by default (preserving DHCP leases and MAC filters) and gracefully returns the card to Windows on unsupported router encryption (such as WPA/TKIP mixed mode).
-- **Pure user-mode, zero kernel drivers:** Powered by a UMDF register-proxy driver and 5 user-mode radio backends (Intel / MediaTek / Realtek). **No disabling Secure Boot, no Windows Test Signing mode**, and one-click rollback to stock Windows Wi-Fi.
-- **Native Windows UX:** AirDrop-style radar view, Windows 11 first-level Explorer right-click (**Send with nekodrop**), a drop window at the screen edge for sending dragged files, links or web images to one or several devices, Ctrl+V to paste files / screenshots / text to send, default send devices, Windows Share sheet integration, rich toast preview with one-click clipboard copy, clear unsupported file/folder warning cards ([supported file types](../FILE-TYPES.md)), and one-click clear staged files.
-- **Experimental high-throughput switches (opt-in):** Intel Concurrent mode offers optional **Wi-Fi 6 (HE)** station connectivity and **Data-plane acceleration** (64-slot host STA RX Block Ack reordering + dual async TAP writers, measured 156–200 Mbps multi-connection).
-- **Install and forget:** Single installer, built-in auto-updater (Stable / Preview channels, with optional GitHub mirrors and SHA-256 checks), automatic service recovery, and all experimental features kept strictly opt-in.
+- **Up to 74.6 MB/s direct transfers:** The v3 native Rust AirDrop engine moved an 846 MB file at **74.6 MB/s** (~30% faster than the old engine). Verified community speeds include **53 MB/s** both ways on Intel AX201 (0 drops), **~48 MB/s** on MediaTek MT7922, and **25.8 MB/s** cross-channel Concurrent RX / **~32 MB/s** A-MPDU TX on Intel BE200 Wi-Fi 7 ([benchmarks](#speed)).
+- **Stay online + pure user-mode, zero kernel drivers:** Intel and MediaTek (MT7902 / MT7925 / MT7922 / MT7920) support **Concurrent mode** (Wi-Fi + AirDrop on a single card while keeping your original MAC address for DHCP/MAC filters). Built on a UMDF register proxy and 5 user-mode C/C++ radio backends — **no disabling Secure Boot, no Test Signing mode**, and one-click rollback to stock Windows Wi-Fi.
+- **Feels built into Windows:** Windows 11 first-level Explorer right-click (**Send with nekodrop**), screen-edge drag-and-drop floating window (files, URLs, or browser images to one or multiple devices), `Ctrl+V` clipboard paste for files / screenshots / text, default send devices, Windows Share sheet integration, and optional automatic sorting of received files by type.
+- **Modular plugin store + AppContainer sandbox:** Every protocol beyond AirDrop is an opt-in module. Supports the [official plugin store](https://github.com/zheznanohana/nekodrop-store) (ECDSA P-256 signed index) and `ui-bar` / `ui-menu` frontend extensions; third-party modules run isolated inside a Windows **AppContainer sandbox**. Built-in **9-language UI** with instant switching.
+- **Power features & hands-off maintenance:** Optional Intel **Wi-Fi 6 (HE)** station mode and **Data-plane acceleration** (156–200 Mbps multi-connection Wi-Fi download), dual Stable / Preview auto-updater (with GitHub mirror fallback and SHA-256 checks), automatic service watchdog, and all experimental features strictly opt-in.
 
 ## Current architecture
 
-[![nekodrop current architecture: a C# client, six Rust protocol engines, a Rust system service, and five user-mode radio backends](../architecture.svg)](../ARCHITECTURE.md)
+`v3.3+` consolidates the entire stack into **Rust + GPUI client → unified Rust engine & service → C / C++ user-mode radios**:
+
+| Layer | Component | Role |
+|---|---|---|
+| **Desktop frontend** | `nekodrop.exe` (Rust + GPUI) | GPU-rendered UI, Fluent materials, Radar / List / Grid / Finder views, tray & rich toasts |
+| **Unified engine & service** | `nekodrop-engine.exe` (Rust) | Single native binary launching AirDrop, OPPO / Xiaomi Share, Quick Share, LocalSend & `NekoDropService` on demand |
+| **Isolated processes** | `nekodrop-huaweishare.exe` · `nekodrop-plugin-host.exe` | Separate Huawei Share binary (GPL-3.0); third-party plugins isolated in a Windows AppContainer sandbox |
+| **User-mode radio layer** | 5 C / C++ backends + UMDF proxy / WinUSB | Intel / MediaTek / Realtek (including Wi-Fi 7 & USB adapters); per-card firmware fetched on first install |
+
+<sub>Note: The legacy C# WPF client in `app/` is kept only for `v3.2.x` and earlier releases and no longer ships in new installers.</sub>
+
+[![nekodrop current architecture: a Rust and GPUI client, a unified Rust protocol engine, a Rust system service, and five C / C++ user-mode radio backends](../architecture.svg)](../ARCHITECTURE.md)
 
 [Architecture overview](../ARCHITECTURE.md) · [How it works](../HOW-IT-WORKS.md)
 
 ## Speed
 
-**v3 native AirDrop engine** (`v3.0.0+`): the same 846 MB file to the same iPhone went from 57.3 MB/s on the old engine to **74.6 MB/s**, about 30% faster (another run: 68.8 MB/s).
+**v3 native Rust AirDrop engine** (`v3.0.0+`): the same 846 MB file to the same iPhone went from 57.3 MB/s on the old engine to **74.6 MB/s** (~30% faster; another run: 68.8 MB/s).
 
-Measured on Intel AX201, Windows 11, `v2.2.9+` with High-throughput mode (HE80 + MTU 1500):
-
-| Direction | Speed | Test |
+| Card / Scenario | Measured Speed | Notes |
 |---|---|---|
-| PC → iPhone | **53.00 MB/s** (50.55 MiB/s) | 846 MB in 15.97 s, 99.85% Block Ack, 0 drops |
-| iPhone → PC | **53.28 MB/s** net (50.81 MiB/s) · 49.66 MB/s end-to-end | 846 MB in 15.84 s net / 17.00 s total, 0 drops |
+| **Intel AX201** (HE80 + MTU 1500) | TX **53.00 MB/s** · RX **53.28 MB/s** | 846 MB in ~16 s, 99.85% Block Ack, 0 drops |
+| **Intel AX211** (post A-MPDU fix) | TX **20–58 MB/s** | Community tests (up from 0.3–4 MB/s, [#133](../../../../pull/133)) |
+| **MediaTek MT7922 / RZ616** | **~48 MB/s** | INFRA_AP HE80 + 256-token TX_FREE + A-MSDU ([#387](../../../../pull/387)) |
+| **Realtek RTL8852BE** (on demand) | **32–40 MB/s** both ways | Single-PC verified ([#350](../../../../pull/350)) |
+| **Intel BE200** (Wi-Fi 7) | TX **~32 MB/s** · Cross-ch Concurrent RX **25.8 MB/s** | Wi-Fi stays online throughout ([#439](../../../../pull/439), [#528](../../../../pull/528)) |
+| **Realtek RTL8922AE** (Wi-Fi 7, on demand) | **22–33 MB/s** | With Block Ack ([#256](../../../../pull/256)) |
+| **Intel BE211** (Wi-Fi 7, Panther Lake) | TX peak **24.6 MB/s** · RX **23.8 MB/s** | 18+ MB/s sustained TX ([#477](../../../../pull/477)) |
+| **Realtek RTL8852CE** / **MT7902** | **~24.5 MB/s** / **~15 MB/s** | RTL8852CE on demand; MT7902 bidirectional A-MPDU RX |
+| **Intel Concurrent Wi-Fi download** | **156–200 Mbps** | With Data-plane acceleration (64-slot RX BA + dual async TAP) |
 
-Intel AX211 (`v2.4.1+`, after the AX210-family A-MPDU fix): PC → iPhone **about 20–58 MB/s** in community tests (previously 0.3–4 MB/s; see [#133](../../../../pull/133)).
-
-Other verified numbers: Realtek RTL8852CE ~**24.5 MB/s** (on demand); MediaTek MT7902 ~**15 MB/s** RX with bidirectional A-MPDU; Intel Concurrent Wi-Fi multi-connection download **156–200 Mbps** with Data-plane acceleration enabled. How we measure: [docs/TESTING.md](../TESTING.md).
+How we measure: [docs/TESTING.md](../TESTING.md).
 
 ## Supported Wi-Fi Cards
 
@@ -106,8 +150,8 @@ Uses your laptop or desktop's built-in PCIe / CNVi Wi-Fi card — no external US
 | **Intel** | `iwxradio` | AX200 · AX210 · AX203 (Arrow Lake) · AX411 / Killer AX1690 · 9560 · 9462 | Concurrent Wi-Fi / On demand | <img src="../badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **Intel** | `iwxradio` | Rare AX201 SoF/HR2 variant ([notes](../AX201-SOF.md), `7AF0` + `SUBSYS_00748086`) | Concurrent Wi-Fi / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Uses 20 MHz on ch 149 automatically</sub> |
 | **Intel** | `iwxradio` | AX211 (Meteor Lake CNVi, `8086:7E40`, Ma) | Concurrent Wi-Fi / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Single-card test, slow off ch 149</sub> |
-| **Intel** | `iwxradio` | BE201 (Wi-Fi 7, CNVi, `8086:A840`) | Concurrent (experimental) / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Concurrent RX stalls, FW reboot on rejoin</sub> |
-| **Intel** | `iwxradio` | BE200 (Wi-Fi 7, MLD, `8086:272B`) | Concurrent (experimental) / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Cross-channel Concurrent receive peaks at 25.8 MB/s with Wi-Fi up; sending ~2.5 MB/s</sub> |
+| **Intel** | `iwxradio` | BE201 (Wi-Fi 7, CNVi, `8086:A840`, `8086:7740` subsystems `00E0`–`00EC`) | Concurrent (experimental) / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Concurrent RX stalls, FW reboot on rejoin</sub> |
+| **Intel** | `iwxradio` | BE200 (Wi-Fi 7, MLD, `8086:272B`) | Concurrent (experimental) / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Cross-channel Concurrent receive peaks at 25.8 MB/s with Wi-Fi up; A-MPDU sending ~32 MB/s</sub> |
 | **Intel** | `iwxradio` | AX211 (Panther Lake, Sc CNVi, `8086:E440` subsystem `0094`, GF radio) | Concurrent / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Both ways on one machine; no speed record yet</sub> |
 | **Intel** | `iwxradio` | BE211 (Wi-Fi 7, Panther Lake, Sc CNVi, `8086:E440`, WH radio) | Concurrent (experimental) / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Sending peaks at 24.6 MB/s, 18+ MB/s sustained; receiving 23.8 MB/s</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | 5 GHz Concurrent Wi-Fi / On demand | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
@@ -115,15 +159,18 @@ Uses your laptop or desktop's built-in PCIe / CNVi Wi-Fi card — no external US
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738 (`14C3:7927` / `6639` / `0738`, Wi-Fi 7) | On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Experimental, single-card test</sub> |
 | **MediaTek / AMD** | `mtkradio` | MT7922 / AMD RZ616 | 5 GHz Concurrent Wi-Fi / On demand | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtkradio` | MT7921 / AMD RZ608 | On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Works both ways; sends at ~0.5 MB/s</sub> |
-| **MediaTek** | `mtkradio` | MT7920 (`14C3:7920`) | On-Demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Experimental; two-way on one PC</sub> |
+| **MediaTek** | `mtkradio` | MT7920 (`14C3:7920`) | 5 GHz Concurrent Wi-Fi / On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Experimental; two-way verified on two Acer Nitro laptops, Concurrent tested on one</sub> |
 | **Realtek** | `devourer` | RTL8852CE | On demand | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | On demand only | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Measured 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>One PC tested, 32–40 MB/s both ways</sub> |
 | **Realtek** | `devourer` | RTL8822CE (`10EC:C822`) | On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>One PC tested both ways; no frame aggregation yet</sub> |
 | **Realtek** | `devourer` | RTL8832CU (USB, `2357:0150`, C8852C die) | On demand only (WinUSB takeover, offline while active) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>🧪 Experimental, two-way tested</sub> |
+| **Realtek** | `devourer` | RTL8821CU (USB, `0BDA:C820`, Jaguar2 C8821C) | On demand only (WinUSB takeover, 40 MHz HT MCS7/40 on 5 GHz / 20 MHz on 2.4 GHz, offline while active) | <img src="../badges/tier-bronze.png" alt="Bronze" height="24"><br><sub>🧪 Experimental, adapted locally (patches in this tree)</sub> |
 | Other | — | Qualcomm, Broadcom, Intel BE211 on Lunar Lake (`8086:A840`), legacy Intel 9260 / 9560 (8th–9th gen), other USB adapters | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
-> **USB adapters (experimental):** the Realtek RTL8832CU (USB, `2357:0150`) is driven by `nekodrop-radio-rtl.exe --usb 2357:0150` after a WinUSB binding. On-demand only: binding and takeover need administrator rights, the card is offline while AirDrop has it, and it is handed back to the Realtek / TP-Link driver afterwards. Two-way AirDrop is tested with an iPhone (PC→iPhone ~2.5 MB/s, iPhone→PC ~11 MB/s), so the tier is a provisional Silver; it becomes Gold once TX is stable and Wi-Fi hand-back works. Other USB adapters still need a port.
+> **USB adapters (experimental):** the Realtek RTL8832CU (USB, `2357:0150`) is driven by `nekodrop-radio-rtl.exe --usb 2357:0150` after a WinUSB binding. On-demand only: binding and takeover need administrator rights, the card is offline while AirDrop has it, and it is handed back to the Realtek / TP-Link driver afterwards. Two-way AirDrop is tested with an iPhone (PC→iPhone ~2.5 MB/s, iPhone→PC ~11 MB/s), so the tier is a provisional Silver; it becomes Gold once TX is stable and Wi-Fi hand-back works. The **Realtek RTL8821CU** (USB, `0BDA:C820`, `MI_02` WLAN function) is driven by the same `nekodrop-radio-rtl.exe --usb 0bda:c820` (devourer's Jaguar2 HAL, 40 MHz HT MCS7/40 on 5 GHz / 20 MHz on 2.4 GHz, one spatial stream), on-demand only and experimental; it needs `DEVOURER_JAGUAR2_8821C`, enabled together with the RTL8821CU bring-up fixes by `scripts/patch-radio-8821cu.py`. A second experimental USB card, the **Realtek RTL8821CU (USB, `0BDA:C820`)**, is covered by the warning below.
+
+> **RTL8821CU warning:** **disable the card's built-in `MI_00` Bluetooth and use an external BLE adapter with the LE peripheral role.** With the Realtek Bluetooth driver enabled the radio stalls at `polling FW boot`, and the card's built-in Bluetooth does not support the LE peripheral role, so the adapter can install while discovery stays empty. On-demand only (5 GHz 40 MHz HT MCS7/40, 2.4 GHz 20 MHz); measured about 1.5–2.9 MB/s; still experimental.
 
 > **Promotion & demotion:** Any card advances tiers (Bronze → Silver → Gold → Platinum → Diamond) once verified with real-hardware diagnostic reports and throughput measurements meeting that tier's criteria; cards with serious unmaintained regressions may be demoted.
 > Unlisted cards are not supported for AWDL. Full PCI IDs, firmware, and porting guide: **[Card compatibility](../COMPATIBILITY.md)** · **[Card status & porting a new card](../CARDS.md)**.
@@ -156,7 +203,7 @@ Support depends on testing the target card on Windows. A different chip, bus or 
 > **Disclaimer:** Installing or using nekodrop replaces or takes over your Wi-Fi card driver and system networking components, which carries a risk of Wi-Fi issues, driver conflicts, or other system problems. **It is strongly recommended to create a Windows System Restore Point before installing or upgrading** (Start menu → "Create a restore point" → enable protection for your system drive → "Create") and back up important data. This software is provided "as is", without warranty of any kind; you use it at your own risk.
 
 1. Requirements: **Windows 10 2004+ / Windows 11 x64**, a supported Wi-Fi card, Bluetooth enabled.
-2. Download `nekodrop-<version>-setup.exe` from **[Releases](../../../../releases/latest)** or the official website **[nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/en/)** and run it. *(Release installers are currently unsigned; if Windows SmartScreen prompts, click **More info → Run anyway**. See the [privacy notice](../PRIVACY.md) for full network transparency.)*
+2. Download `nekodrop-<version>-setup.exe` from **[Releases](../../../../releases/latest)** or the official website **[nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/en/)** and run it. *(`v3.3+` installers are only ~**19 MB** and fetch only your card's Wi-Fi firmware with SHA-256 verification on first install. Installers are signed via SignPath — currently using a test certificate, see [Code signing policy](../CODE-SIGNING.md); if Windows SmartScreen prompts, click **More info → Run anyway**. See the [privacy notice](../PRIVACY.md) for full network transparency.)*
 3. Click the purple cat in the tray and turn on **Allow receiving**. On your iPhone, set AirDrop to **Everyone for 10 Minutes** (or sign in with Apple ID for **Contacts Only**).
 4. To enable **OPPO Share**, **Xiaomi Share**, **Quick Share**, **Huawei Share**, **LocalSend**, or **Relay rules**, open **Settings → Sharing & relay**. (From preview 2.7.4 a new install has only AirDrop: turn the module on in **Settings → Plugins** first; updates keep everything you had.)
 
@@ -166,9 +213,8 @@ Support depends on testing the target card on Windows. A different chip, bus or 
 
 <table>
   <tr>
-    <td align="center"><img src="../screenshots/main-radar.png" width="260" alt="Main window: radar"><br><sub>Nearby devices on a radar</sub></td>
-    <td align="center"><img src="../screenshots/send.png" width="230" alt="Send window"><br><sub>Right-click → Send with nekodrop</sub></td>
-    <td align="center"><img src="../screenshots/wifi.png" width="240" alt="Wi-Fi window"><br><sub>nekodrop's own Wi-Fi</sub></td>
+    <td align="center"><img src="../screenshots/gpui-home.png" width="295" alt="New Rust + GPUI main panel: radar, drag-and-drop, and recent transfers"><br><sub>New GPUI home: Fluent backdrop, radar & drag-and-drop</sub></td>
+    <td align="center"><img src="../screenshots/gpui-settings.png" width="460" alt="New Rust + GPUI unified expandable settings window"><br><sub>Unified sidebar expanded: Mica backdrop, accent colors & live corner radius</sub></td>
   </tr>
 </table>
 
@@ -203,7 +249,7 @@ Community link: [LINUX DO](https://linux.do/).
 
 [@ZyphrZero](https://github.com/ZyphrZero) tested AirDrop in both directions, channel widths, and Wi-Fi modes on the [AX201 SoF/HR2 variant](../AX201-SOF.md).
 
-Thanks to [@BaiBaiAi](https://github.com/BaiBaiAi), [@XXD051030](https://github.com/XXD051030), [@GGBond-cer](https://github.com/GGBond-cer), [@DaiJiequn](https://github.com/DaiJiequn), [@sh17632](https://github.com/sh17632), [@YiHoooong](https://github.com/YiHoooong), [@Yanlyn](https://github.com/Yanlyn), [@lincoo2019](https://github.com/lincoo2019), [@CarzyBilly](https://github.com/CarzyBilly), [@Aobing-code](https://github.com/Aobing-code), [@Futaoj](https://github.com/Futaoj), [@Benson5650](https://github.com/Benson5650), [@FaithAluten](https://github.com/FaithAluten), [@CaoLiang114](https://github.com/CaoLiang114), [@LiGonghao3](https://github.com/LiGonghao3), [@Zhanyuanium](https://github.com/Zhanyuanium), [@fysdm](https://github.com/fysdm), [@xiaohei2333](https://github.com/xiaohei2333), [@dddd-zdf](https://github.com/dddd-zdf), [@xiaoyueRX](https://github.com/xiaoyueRX), [@GUOLTAI](https://github.com/GUOLTAI), [@leod86](https://github.com/leod86), [@jebhi](https://github.com/jebhi), and everyone who sent logs and hardware feedback. See [Credits](../CREDITS.md#contributors).
+Thanks to [@BaiBaiAi](https://github.com/BaiBaiAi), [@XXD051030](https://github.com/XXD051030), [@GGBond-cer](https://github.com/GGBond-cer), [@DaiJiequn](https://github.com/DaiJiequn), [@sh17632](https://github.com/sh17632), [@YiHoooong](https://github.com/YiHoooong), [@Yanlyn](https://github.com/Yanlyn), [@lincoo2019](https://github.com/lincoo2019), [@CarzyBilly](https://github.com/CarzyBilly), [@Aobing-code](https://github.com/Aobing-code), [@Futaoj](https://github.com/Futaoj), [@Benson5650](https://github.com/Benson5650), [@FaithAluten](https://github.com/FaithAluten), [@CaoLiang114](https://github.com/CaoLiang114), [@LiGonghao3](https://github.com/LiGonghao3), [@Zhanyuanium](https://github.com/Zhanyuanium), [@fysdm](https://github.com/fysdm), [@xiaohei2333](https://github.com/xiaohei2333), [@dddd-zdf](https://github.com/dddd-zdf), [@xiaoyueRX](https://github.com/xiaoyueRX), [@GUOLTAI](https://github.com/GUOLTAI), [@leod86](https://github.com/leod86), [@jebhi](https://github.com/jebhi), [@Ptnan7](https://github.com/Ptnan7), [@pedestrian139](https://github.com/pedestrian139), [@imReker](https://github.com/imReker), [@mitang-tal](https://github.com/mitang-tal), [@Kaleidoscope-C](https://github.com/Kaleidoscope-C), [@Valtarean](https://github.com/Valtarean), [@projecthorizon993](https://github.com/projecthorizon993), [@luna-kaze](https://github.com/luna-kaze), [@charleszhang309](https://github.com/charleszhang309), [@RayrenSX](https://github.com/RayrenSX), [@konik-yt](https://github.com/konik-yt), [@mihomoQ](https://github.com/mihomoQ), [@eitelkeit0708](https://github.com/eitelkeit0708), [@cute-aaa](https://github.com/cute-aaa), [@Anira-Dev](https://github.com/Anira-Dev), [@zero1025](https://github.com/zero1025), [@Windyskr](https://github.com/Windyskr), [@Shigz007](https://github.com/Shigz007), [@puppywang](https://github.com/puppywang), [@yiming564](https://github.com/yiming564), [@nyako-cake](https://github.com/nyako-cake), [@J1mmyLau](https://github.com/J1mmyLau), and everyone who sent logs and hardware feedback. See [Credits](../CREDITS.md#contributors).
 
 UI translations (Traditional Chinese, Japanese, Korean, French, Spanish, Russian, Ukrainian) live on [Crowdin](https://crowdin.com/project/nekodrop). New strings are first filled in by AI and left unapproved; native speakers are welcome to review and improve them right in the browser.
 

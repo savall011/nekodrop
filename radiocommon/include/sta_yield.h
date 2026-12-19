@@ -32,6 +32,88 @@ constexpr uint64_t kVisitUS = 2000000;
 /* Least time back on the access point's channel between pauses. */
 constexpr uint64_t kMinBackUS = 1000000;
 
+/* How much air the access point gets is the station's own decision on a card
+ * whose firmware does not time-share the radio (BE211): the driver hands the
+ * radio to AWDL by hand, so the duty cycle is what decides whether the link
+ * still counts as online. Its own traffic is the only honest signal -- frames
+ * in and out of the station mean Windows is really using the network (a page,
+ * a download), and a transfer on its own leaves the AP silent.
+ *
+ * Bytes, not frames: a hotel network and an idle Windows keep ~20 KB/s of
+ * chatter going (mDNS, NCSI, ARP, the neighbour's broadcasts), which pinned a
+ * frame count above its bar and left the card in 250 ms windows for a whole
+ * session (2026-12-14 22:19: 722 pauses, AP "in use" logged once, never
+ * "quiet", A-MPDUs down to 6 frames each). A page being loaded runs at
+ * hundreds of KB/s, so 64 KB within a second tells the two apart. An idle
+ * station link measured 2026-12-15 09:30-10:06: ~1.5 frames/s each way, but a
+ * hotel's chatter ran at ~20 KB/s (22:19), so the bar stays high here and a
+ * click is caught by click_watch below instead. */
+constexpr uint64_t kApWindowUS = 1000000;
+constexpr uint64_t kApBytes = 65536;
+/* The AP keeps its half of the air this long after the last byte, so a page
+ * that loads in bursts is not thrown back to long windows between them. */
+constexpr uint64_t kApHoldUS = 8000000;
+/* While the AP is in use, it gets a third of the air: 200 ms of AWDL, then
+ * 100 ms back on the AP. Apple gives the AP at least a quarter while it is
+ * merely associated and half while it transfers (MobiCom'18 "One Billion
+ * Apples' Secret Sauce"); a hard half costs the transfer 50 % plus the two
+ * 8 ms channel switches of every 500 ms round (2026-12-14 23:16, browsing
+ * during a transfer). A third keeps a page responsive and leaves the
+ * transfer two thirds. The windows are short on purpose: a request waits at
+ * most one AWDL window for its answer, so 200/100 adds ~200 ms to a round
+ * trip where 300/150 added ~300 ms, for the same share of the air. */
+constexpr uint64_t kApBusyPauseUS = 200000;
+constexpr uint64_t kApBusyVisitUS = 100000;
+/* What the user asks for: a click is a DNS query, a SYN and a TLS hello --
+ * about a kilobyte inside one round trip. The idle background measured
+ * 2026-12-15 09:30-10:06 is ~1.5 frames/s both ways, a few hundred bytes a
+ * second, so 700 B in half a second is ten times the floor. 4 KB was too
+ * high: over an hour and a half of browsing not one click reached it and the
+ * pages kept waiting for the next scheduled visit. It keeps the AP its third
+ * for 2 s after. */
+constexpr uint64_t kClickBytes = 700;
+constexpr uint64_t kClickWindowUS = 500000;
+constexpr uint64_t kClickHoldUS = 2000000;
+/* The phone opens a fresh Block Ack session when its upload begins and then
+ * climbs its rate and A-MPDU depth for ~12 s (2026-12-14 22:37:23, ADDBA
+ * token 189 ssn 2, then 0.02 -> 15.6 MB/s). Do not chop that run into 300 ms
+ * pieces: the first kBaGraceUS after a receive session opens keep the long
+ * window, so the peer climbs without being interrupted. */
+constexpr uint64_t kBaGraceUS = 1500000;
+
+/* Follows whether the access point is in use, from the station's own byte
+ * counts: bytes received from the AP plus bytes Windows asked to send (a
+ * page's request counts before it is even on the air, so the station comes
+ * back the moment the user clicks, not after the next scheduled visit).
+ * Call every tick (~100 ms); true while the AP needs its share. */
+class ApWatch {
+public:
+  ApWatch() = default;
+  /* `bar` bytes within `window` mean the AP is in use; it keeps its share for
+   * `hold`. The two directions need different bars: a page arriving is
+   * hundreds of KB/s, while what Windows asks for when the user clicks is a
+   * kilobyte or two -- against ~2 KB/s of background chatter. */
+  explicit ApWatch(uint64_t bar, uint64_t window = kApWindowUS, uint64_t hold = kApHoldUS)
+      : _bar(bar), _window(window), _hold(hold) {}
+
+  bool tick(uint64_t now, uint64_t bytes) {
+    _hist.emplace_back(now, bytes);
+    while (_hist.size() > 2 && now - _hist[1].first >= _hold) _hist.pop_front();
+    if (count(now) >= _bar) _busy_us = now;
+    return _busy_us != 0 && now - _busy_us < _hold;
+  }
+
+private:
+  uint64_t count(uint64_t now) const {
+    for (const auto &s : _hist)
+      if (now - s.first <= _window) return _hist.back().second - s.second;
+    return 0;
+  }
+  uint64_t _bar = kApBytes, _window = kApWindowUS, _hold = kApHoldUS;
+  std::deque<std::pair<uint64_t, uint64_t>> _hist;
+  uint64_t _busy_us = 0;
+};
+
 enum class Action { None, Pause, Resume };
 enum class Why { None, Busy, Idle, Visit, Ineligible };
 

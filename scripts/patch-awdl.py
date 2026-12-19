@@ -22,6 +22,9 @@
 #   Layer 2 adds a conservative per-peer black-hole watchdog that hot-rotates
 #   the AWDL MAC + Wintun IPv6 in place (zero driver/radio/Wintun restart,
 #   -R opt-out) with a 2.5 s post-rotation PSF+MIF discovery burst.
+# - OWL peer aging: a peer stays 10 s after its last Action or Data frame (was
+#   2 s after its last Action frame, losing every frame both ways mid-transfer);
+#   only peers heard in the last 2 s take part in the election.
 #
 # Idempotent; exits with an error when the source no longer matches.
 import pathlib
@@ -2310,4 +2313,144 @@ patch_once(
     'target_link_libraries(slave_frame_test PRIVATE awdl)\n'
     'target_link_options(slave_frame_test PRIVATE -static)\n',
     'CMakeLists.txt add bh_watchdog_test and slave_frame_test',
+)
+
+# 17. upstream/owl: keep a peer while it is still talking.  OWL drops a peer 2 s
+#     after its last Action frame, and then drops every frame to and from it
+#     (rx.c RX_IGNORE_PEER, core.c "Drop frame to non-peer") until its next MIF.
+#     An iPhone or iPad in the middle of a transfer often sends no Action frame
+#     we hear for 2-9 s (it is on our channel in a few slots only) while it keeps
+#     sending Data: the TCP stream stalls, the black-hole watchdog (#16) then
+#     rotates our address and the PC drops out of the share sheet.  Keep a peer
+#     10 s after its last Action or Data frame, and let only peers heard in the
+#     last 2 s take part in the election, as before.
+owl_peers_h = root / 'upstream' / 'owl' / 'src' / 'peers.h'
+owl_peers_c = root / 'upstream' / 'owl' / 'src' / 'peers.c'
+owl_election_c = root / 'upstream' / 'owl' / 'src' / 'election.c'
+owl_rx_c = root / 'upstream' / 'owl' / 'src' / 'rx.c'
+owl_core_c = root / 'upstream' / 'owl' / 'daemon' / 'core.c'
+patch_once(
+    owl_peers_h,
+    'uint64_t last_data;',
+    'struct awdl_peer {\n'
+    '\tconst struct ether_addr addr;\n'
+    '\tuint64_t last_update;\n',
+    '/* nekodrop: a peer stays in the table this long after its last Action or Data frame\n'
+    ' * (PEERS_DEFAULT_TIMEOUT), but only peers whose Action frames were heard within\n'
+    ' * AWDL_PEER_SYNC_TIMEOUT_US take part in the election. */\n'
+    '#define AWDL_PEER_SYNC_TIMEOUT_US 2000000ULL\n'
+    '\n'
+    'struct awdl_peer {\n'
+    '\tconst struct ether_addr addr;\n'
+    '\tuint64_t last_update; /* last Action frame */\n'
+    '\tuint64_t last_data; /* nekodrop: last Data frame */\n',
+    'owl peers.h last_data and sync timeout',
+)
+patch_once(
+    owl_peers_h,
+    'uint64_t sync_after;',
+    '\tuint64_t timeout;\n'
+    '\tuint64_t clean_interval;\n'
+    '};\n',
+    '\tuint64_t timeout;\n'
+    '\tuint64_t clean_interval;\n'
+    '\tuint64_t sync_after; /* nekodrop: the election skips peers not heard since then */\n'
+    '};\n',
+    'owl peers.h sync_after',
+)
+patch_once(
+    owl_peers_c,
+    'PEERS_DEFAULT_TIMEOUT        10000000',
+    '#define PEERS_DEFAULT_TIMEOUT        2000000 /* in ms */\n'
+    '#define PEERS_DEFAULT_CLEAN_INTERVAL 1000000 /* in ms */\n',
+    '/* nekodrop: was 2 s. An iPhone or iPad keeps sending Data while we hear none of its\n'
+    ' * Action frames for 2-9 s (it is on our channel in a few slots only), and a peer\n'
+    ' * dropped from this table loses every frame both ways until its next MIF: the\n'
+    ' * transfer stalls and the black-hole watchdog then rotates our address. (Apple\n'
+    ' * devices themselves age a silent peer out only after more than 12 s, see\n'
+    ' * bh_watchdog.h.) Data frames from the peer also keep it here. */\n'
+    '#define PEERS_DEFAULT_TIMEOUT        10000000 /* in us */\n'
+    '#define PEERS_DEFAULT_CLEAN_INTERVAL 1000000 /* in us */\n',
+    'owl peers.c 10 s peer timeout',
+)
+patch_once(
+    owl_peers_c,
+    'state->sync_after = 0;',
+    '\tstate->clean_interval = PEERS_DEFAULT_CLEAN_INTERVAL;\n'
+    '}\n',
+    '\tstate->clean_interval = PEERS_DEFAULT_CLEAN_INTERVAL;\n'
+    '\tstate->sync_after = 0;\n'
+    '}\n',
+    'owl peers.c init sync_after',
+)
+patch_once(
+    owl_peers_c,
+    'peer->last_data = 0;',
+    '\tpeer->last_update = 0;\n',
+    '\tpeer->last_update = 0;\n'
+    '\tpeer->last_data = 0;\n',
+    'owl peers.c init last_data',
+)
+patch_once(
+    owl_peers_c,
+    'uint64_t heard =',
+    '\t\tif (peer->last_update < before) {\n',
+    '\t\tuint64_t heard = peer->last_data > peer->last_update ? peer->last_data : peer->last_update;\n'
+    '\t\tif (heard < before) {\n',
+    'owl peers.c Data keeps a peer',
+)
+patch_once(
+    owl_rx_c,
+    'peer->last_data = clock_time_us();',
+    '\tif (awdl_peer_get(state->peers.peers, src, NULL) != PEERS_OK)\n'
+    '\t\treturn RX_IGNORE_PEER;\n',
+    '\tstruct awdl_peer *peer;\n'
+    '\tif (awdl_peer_get(state->peers.peers, src, &peer) != PEERS_OK)\n'
+    '\t\treturn RX_IGNORE_PEER;\n'
+    '\t/* nekodrop: a peer sending Data is on our channel; keep it in the table. */\n'
+    '\tpeer->last_data = clock_time_us();\n',
+    'owl rx.c Data refreshes the peer',
+)
+patch_once(
+    owl_election_c,
+    'peers->sync_after',
+    '\t\tif (!peer->is_valid)\n'
+    '\t\t\tcontinue; /* reject: not a valid peer */\n',
+    '\t\tif (!peer->is_valid)\n'
+    '\t\t\tcontinue; /* reject: not a valid peer */\n'
+    '\t\tif (peer->last_update < peers->sync_after)\n'
+    '\t\t\tcontinue; /* reject (nekodrop): kept for its Data, but its Action frames are old */\n',
+    'owl election.c follow only fresh peers',
+)
+patch_once(
+    owl_core_c,
+    'peers.sync_after =',
+    '\tstate = (struct daemon_state *) timer->data;\n'
+    '\tcutoff_time = clock_time_us() - state->awdl_state.peers.timeout;\n',
+    '\tstate = (struct daemon_state *) timer->data;\n'
+    '\tuint64_t now = clock_time_us();\n'
+    '\tcutoff_time = now - state->awdl_state.peers.timeout;\n'
+    '\t/* nekodrop: follow only peers heard in the last 2 s, as before the longer timeout */\n'
+    '\tstate->awdl_state.peers.sync_after = now > AWDL_PEER_SYNC_TIMEOUT_US ? now - AWDL_PEER_SYNC_TIMEOUT_US : 0;\n',
+    'owl core.c election cutoff',
+)
+(root / 'awdl' / 'tests' / 'peer_aging_test.c').write_bytes((_awdl_helpers / 'peer_aging_test.c').read_bytes())
+print('peer_aging_test.c: staged')
+patch_once(
+    awdl_cmake,
+    'peer_aging_test',
+    'add_executable(slave_frame_test tests/slave_frame_test.c compat/ether.c)\n'
+    'target_compile_options(slave_frame_test PRIVATE -Wall -Wextra -Werror)\n'
+    'target_link_libraries(slave_frame_test PRIVATE awdl)\n'
+    'target_link_options(slave_frame_test PRIVATE -static)\n',
+    'add_executable(slave_frame_test tests/slave_frame_test.c compat/ether.c)\n'
+    'target_compile_options(slave_frame_test PRIVATE -Wall -Wextra -Werror)\n'
+    'target_link_libraries(slave_frame_test PRIVATE awdl)\n'
+    'target_link_options(slave_frame_test PRIVATE -static)\n'
+    '\n'
+    'add_executable(peer_aging_test tests/peer_aging_test.c compat/ether.c)\n'
+    'target_compile_options(peer_aging_test PRIVATE -Wall -Wextra -Werror)\n'
+    'target_link_libraries(peer_aging_test PRIVATE awdl)\n'
+    'target_link_options(peer_aging_test PRIVATE -static)\n',
+    'CMakeLists.txt add peer_aging_test',
 )

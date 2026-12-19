@@ -20,7 +20,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 DEBUG = ROOT / "rust/target/debug"
-HOST = ROOT / "app/NekoDrop.PluginHost/bin/Debug/net8.0-windows10.0.19041.0/win-x64"
+HOST = DEBUG / "nekodrop-plugin-host.exe"
 FIXTURE = r"""
 use std::io::{self,BufRead};
 fn main() {
@@ -43,12 +43,22 @@ fn main() {
 """
 
 
+def resolve_plugin_host():
+    for i, arg in enumerate(sys.argv[1:], start=1):
+        if arg == "--plugin-host-dir" and i + 1 < len(sys.argv):
+            return Path(sys.argv[i + 1]) / "nekodrop-plugin-host.exe"
+        if arg.startswith("--plugin-host-dir="):
+            return Path(arg.split("=", 1)[1]) / "nekodrop-plugin-host.exe"
+    if env_dir := os.environ.get("NEKODROP_PLUGIN_HOST_DIR"):
+        return Path(env_dir) / "nekodrop-plugin-host.exe"
+    return HOST
+
+
 def run(app, module):
     cli = app / "nekodrop-cli.exe"
     shutil.copy2(DEBUG / cli.name, cli)
-    for file in HOST.iterdir():
-        if file.is_file():
-            shutil.copy2(file, app)
+    host_exe = resolve_plugin_host()
+    shutil.copy2(host_exe, app / "nekodrop-plugin-host.exe")
     folder = app / "plugins" / module
     folder.mkdir(parents=True)
     (app / "fixture.rs").write_text(FIXTURE)
@@ -183,8 +193,7 @@ def run(app, module):
         assert proc.wait(timeout=6) == 0
         print("AppContainer plugin and shutdown passed")
         if "--desktop" in sys.argv:
-            client = ROOT / "app/client/bin/Debug/net8.0-windows10.0.19041.0/win-x64"
-            shutil.copytree(client, app, dirs_exist_ok=True)
+            shutil.copy2(DEBUG / "nekodrop.exe", app / "nekodrop.exe")
             shutil.copy2(exe, app / "nekodrop-mta.exe")
             data = app / "nekodrop"
             settings = data / "settings.json"
@@ -227,11 +236,11 @@ def run(app, module):
                 if target.exists():
                     target.unlink()
 
-            # 3) Missing CLI component: protocols unavailable without crashing.
+            # 3) Missing CLI component: desktop settings are independent of the CLI.
             settings.write_text(json.dumps({"Language": "fr"}), encoding="utf-8")
             run_desktop("missing-cli")
             assert json.loads(settings.read_bytes())["Language"] == "fr"
-            print("WPF fresh install, upgrade, reconnect, missing-CLI refusal and clean worker exit passed")
+            print("Rust desktop fresh install, upgrade, reconnect, CLI independence and clean worker exit passed")
     finally:
         if proc.poll() is None:
             proc.stdin.close()

@@ -353,6 +353,8 @@ public sealed partial class App
 
     void SendFilesToDevice(Device d, List<string> files, (string FromName, List<string> TempPaths)? relayMeta = null)
     {
+        // Capture before thumbnail generation or a new browse can replace this row.
+        var airDropPeer = d.AirDropTargetId ?? d.Id;
         var allUrls = files.Count > 0 && files.All(SendRules.IsSendableUrl);
         var sendNativeUrls = allUrls && (IsAirDropPeer(d.Id) || Protocols.SendsUrls(d.Id));
         List<string> payload = files;
@@ -377,14 +379,14 @@ public sealed partial class App
         if (Protocols.Send(id, d.Id, payload, sendNativeUrls)) { }
         else if (sendNativeUrls)
         {
-            if (!Engine.SendUrls(id, d.Id, payload))
+            if (!Engine.SendUrls(id, airDropPeer, payload))
                 OnEngine(new() { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = "AirDrop engine unavailable" });
         }
         else if (payload.Any(MediaHelper.IsImage))
         {
-            _ = SendAirDropFilesWithIconAsync(id, d.Id, payload);
+            _ = SendAirDropFilesWithIconAsync(id, airDropPeer, payload);
         }
-        else if (!Engine.SendFiles(id, d.Id, payload))
+        else if (!Engine.SendFiles(id, airDropPeer, payload))
             OnEngine(new() { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = "AirDrop engine unavailable" });
     }
 
@@ -446,10 +448,14 @@ public sealed partial class App
     {
         var convertHeic = Settings.AutoConvertHeic;
         var autoCopyText = Settings.AutoCopyReceivedText;
+        // Relay reads the original names after this batch has been recorded.
+        var sortLanguage = Settings.SortFolderLanguage == "auto" ? L.Code : Settings.SortFolderLanguage;
+        var sortFiles = Settings.SortReceivedFiles && relayTo is null;
         var preserveTimestamps = Settings.PreserveTimestamps;
         var built = await Task.Run(() =>
         {
             var records = new List<TransferRecord>();
+            var reserved = sortFiles ? ReceiveFileClassifier.SpecialFolders() : null;
             var convertedHeic = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             string? hero = null;
             foreach (var name in names)
@@ -498,7 +504,6 @@ public sealed partial class App
                         paths.Add(jpgPath);
                         convertedHeic[full] = jpgPath;
                         displayName = Path.GetFileName(jpgPath);
-                        hero ??= jpgPath;
                     }
                     else if (!string.IsNullOrEmpty(convErr))
                     {
@@ -508,7 +513,13 @@ public sealed partial class App
 
                 paths.Add(full);
                 if (isLive && movName is not null) paths.Add(Path.Combine(folder, movName));
-                if (hero is null && string.IsNullOrEmpty(url) && MediaHelper.IsToastPreviewable(full)) hero = full;
+                if (sortFiles && string.IsNullOrEmpty(url))
+                {
+                    ReceiveFileClassifier.Organize(folder, full, paths, isLive, reserved, sortLanguage);
+                    displayName = Path.GetFileName(paths[0]);
+                }
+                if (hero is null && string.IsNullOrEmpty(url) && MediaHelper.IsToastPreviewable(paths[0]))
+                    hero = paths[0];
 
                 records.Add(new TransferRecord
                 {
@@ -577,6 +588,8 @@ public sealed partial class App
                     Shell.ReceivedToast(id, L.F("done.receivedLink", from), linkBody, folder, first.Id, hero, isLink: true, subtitle: sub);
                 return;
             }
+            if (sortFiles && built.records.Count == 1 && first.Paths.Count > 0)
+                folder = Path.GetDirectoryName(first.Paths[0]) ?? folder;
             var body = built.records.Count == 1
                 ? (first.SizeText.Length > 0 ? $"{first.Name} · {first.SizeText}" : first.Name)
                 : L.F("send.summary", first.Name, built.records.Count, built.records.Count - 1);

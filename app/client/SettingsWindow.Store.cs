@@ -552,6 +552,13 @@ public partial class SettingsWindow
                 A.Settings.XiaomiShareOn = true;
                 A.Settings.Save();
             }
+            var installedPlus = installed.Contains(Modules.AppleIdPlus);
+            var wantPlus = _storeWant.Contains(Modules.AppleIdPlus);
+            if (installedPlus != wantPlus)
+            {
+                A.Settings.AppleIdPlusOn = wantPlus;
+                A.Settings.Save();
+            }
             if (!installed.Contains(Modules.Clash) && _storeWant.Contains(Modules.Clash)) RunClashLink("--enable");
             RestartNekodrop(xiaomiSetup: addedXiaomi);
         }

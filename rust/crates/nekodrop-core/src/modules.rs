@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Built-in module configuration and plugin dialogs.
 
+use crate::platform_hooks::DpapiCipher;
 use crate::settings::Settings;
+use crate::store::StoreEntry;
+use crate::updater::NumericVersion;
+use nekodrop_contracts::plugin_manifest::PluginManifest;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,6 +37,7 @@ impl Modules {
     pub const VIEW_RADAR: &'static str = "radar";
     pub const VIEW_LIST: &'static str = "list";
     pub const VIEW_GRID: &'static str = "grid";
+    pub const APPLE_ID_PLUS: &'static str = "appleidplus";
 
     /// Device views in the UI switch's order.
     pub const VIEWS: &'static [&'static str] =
@@ -52,13 +58,14 @@ impl Modules {
         Self::VIEW_RADAR,
         Self::VIEW_LIST,
         Self::VIEW_GRID,
+        Self::APPLE_ID_PLUS,
     ];
 }
 
 /// Loaded enabled-module state from `{app}\modules.json`.
 ///
 /// When `modules.json` is missing or unreadable (dev builds / legacy installs),
-/// `managed` is `false` and every built-in module counts as enabled.
+/// `managed` is `false` and legacy modules remain enabled; Apple ID Plus requires explicit installation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnabledModules {
     installed: Option<HashSet<String>>,
@@ -73,7 +80,7 @@ impl Default for EnabledModules {
 }
 
 impl EnabledModules {
-    /// Unmanaged state (no `modules.json`): every built-in module is considered enabled.
+    /// Unmanaged state (no `modules.json`): keep legacy modules, not opt-in account helpers.
     pub fn unmanaged() -> Self {
         Self {
             installed: None,
@@ -96,10 +103,10 @@ impl EnabledModules {
         self.clash_auto = on;
     }
 
-    /// True when `module` is listed in `modules.json` (or the install is unmanaged).
+    /// True when `module` is listed in `modules.json` (or is a legacy module on an unmanaged install).
     pub fn listed(&self, module: &str) -> bool {
         match &self.installed {
-            None => true,
+            None => !module.eq_ignore_ascii_case(Modules::APPLE_ID_PLUS),
             Some(set) => set.contains(&module.to_ascii_lowercase()),
         }
     }
@@ -143,7 +150,7 @@ impl EnabledModules {
     }
 
     /// Turns off settings of modules that are not installed so disabled protocols
-    /// never start.
+    /// never start, clears unsupported themes/drag-float, and normalizes `device_view`.
     pub fn apply_to_settings(&self, settings: &mut Settings) {
         if !self.has(Modules::QUICK_SHARE) {
             settings.quick_share_on = false;
@@ -163,19 +170,285 @@ impl EnabledModules {
         if !self.has(Modules::RELAY) {
             settings.relay_on = false;
         }
+        if !self.has(Modules::DRAG_FLOAT) {
+            settings.drag_float_window = false;
+        }
         if !self.has(Modules::FINDER) {
             settings.finder_look = false;
         }
+        if !self.has(Modules::THEMES) {
+            settings.accent.clear();
+        }
+        if !self.has(Modules::APPLE_ID_PLUS) {
+            settings.apple_id_plus_on = false;
+        }
+        settings.device_view = self.resolve_view(Some(&settings.device_view)).to_string();
+    }
+
+    /// Mutable variant matching `Modules.Apply(Settings)` in C#: updates `clash_auto`
+    /// from `settings.clash_link == "auto"` before applying module gating.
+    pub fn apply_to_settings_sync(&mut self, settings: &mut Settings) {
+        self.clash_auto = settings.clash_link == "auto";
+        self.apply_to_settings(settings);
     }
 }
 
+// ---------------------------------------------------------------------------
+// Per-module settings store (`ModuleSettings.cs`)
+// ---------------------------------------------------------------------------
+
+/// Per-module settings repository (`%LocalAppData%\nekodrop\module-settings\<id>.json`).
+/// Values marked `secret` are encrypted via [`DpapiCipher`] and stored as `"dpapi:<base64>"`.
+pub struct ModuleSettingsStore {
+    folder: PathBuf,
+    gate: Mutex<()>,
+}
+
+impl ModuleSettingsStore {
+    pub const SECRET_PREFIX: &'static str = "dpapi:";
+    pub const ENTROPY: &'static [u8] = b"nekodrop module setting";
+
+    pub fn new(folder: impl Into<PathBuf>) -> Self {
+        Self {
+            folder: folder.into(),
+            gate: Mutex::new(()),
+        }
+    }
+
+    pub fn default_folder() -> PathBuf {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("nekodrop").join("module-settings")
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn is_valid_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 64
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+            && !id.trim_matches('.').is_empty()
+    }
+
+    fn file_of(&self, id: &str) -> io::Result<PathBuf> {
+        if !Self::is_valid_id(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("not a module id: {id}"),
+            ));
+        }
+        Ok(self.folder.join(format!("{id}.json")))
+    }
+
+    /// Loads stored settings for `id`, decrypting any `"dpapi:"` entries.
+    pub fn load(&self, id: &str, cipher: &dyn DpapiCipher) -> BTreeMap<String, String> {
+        let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let mut values = BTreeMap::new();
+        let Ok(path) = self.file_of(id) else {
+            return values;
+        };
+        let Ok(text) = fs::read_to_string(&path) else {
+            return values;
+        };
+        let Ok(stored) = serde_json::from_str::<BTreeMap<String, String>>(text.trim_start_matches('\u{feff}')) else {
+            return values;
+        };
+        for (key, value) in stored {
+            if let Some(encoded) = value.strip_prefix(Self::SECRET_PREFIX) {
+                if let Some(plain) = cipher.unprotect(encoded) {
+                    values.insert(key, plain);
+                }
+            } else {
+                values.insert(key, value);
+            }
+        }
+        values
+    }
+
+    /// Stores a single setting value, encrypting it if `secret == true`.
+    pub fn save(
+        &self,
+        id: &str,
+        key: &str,
+        value: &str,
+        secret: bool,
+        cipher: &dyn DpapiCipher,
+    ) -> io::Result<()> {
+        let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let path = self.file_of(id)?;
+        // Never replace an unreadable settings file with a one-key document.
+        let mut stored: BTreeMap<String,String> = match fs::read_to_string(&path) {
+            Ok(text)=>serde_json::from_str(text.trim_start_matches('\u{feff}'))
+                .map_err(|e|io::Error::new(io::ErrorKind::InvalidData,e))?,
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>BTreeMap::new(),
+            Err(e)=>return Err(e),
+        };
+        let encoded = if secret {
+            let protected = cipher.protect(value).map_err(|e| {
+                io::Error::new(io::ErrorKind::Other, format!("dpapi protect: {e}"))
+            })?;
+            format!("{}{}", Self::SECRET_PREFIX, protected)
+        } else {
+            value.to_string()
+        };
+        stored.insert(key.to_string(), encoded);
+        crate::persistence::save_json(&path, &stored)
+    }
+
+    /// Deletes a module's persisted settings file.
+    pub fn delete(&self, id: &str) -> io::Result<()> {
+        let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let path = self.file_of(id)?;
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    /// Migrates legacy `Settings.PluginSettings` (2.7.4) into per-module files and clears it.
+    /// Returns `true` if any entries were migrated.
+    pub fn migrate_from_settings(
+        &self,
+        settings: &mut Settings,
+        cipher: &dyn DpapiCipher,
+    ) -> bool {
+        let Some(old) = settings.plugin_settings.as_ref() else {return false};
+        if old.is_empty() {return false;}
+        for (id,values) in old {
+            let Ok(path)=self.file_of(id) else{return false};
+            // Keep newer per-module values including opaque DPAPI payloads.
+            let current:BTreeMap<String,String>=match fs::read_to_string(&path) {
+                Ok(text)=>match serde_json::from_str(text.trim_start_matches('\u{feff}')){
+                    Ok(map)=>map,Err(_)=>return false,
+                },
+                Err(e) if e.kind()==io::ErrorKind::NotFound=>BTreeMap::new(),
+                Err(_)=>return false,
+            };
+            for (key,value) in values {
+                if !current.contains_key(key) && self.save(id,key,value,false,cipher).is_err(){return false}
+            }
+        }
+        settings.plugin_settings=None;
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Module update comparisons (`ModuleUpdates.cs`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallKind {
+    New,
+    Update,
+    Same,
+    Downgrade,
+}
+
+pub struct ModuleUpdates;
+
+impl ModuleUpdates {
+    /// Compares dotted numeric versions (`"1.0"` == `"1.0.0"`).
+    pub fn compare_versions(a: &str, b: &str) -> Ordering {
+        let pa = Self::parse_version(a);
+        let pb = Self::parse_version(b);
+        pa.cmp(&pb)
+    }
+
+    fn parse_version(text: &str) -> (u32, u32, u32, u32) {
+        let mut parts = text.trim().split('.');
+        let p0 = parts.next().and_then(|s| s.parse::<u32>().ok());
+        let p1 = parts.next().and_then(|s| s.parse::<u32>().ok());
+        let p2 = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        let p3 = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        if parts.next().is_some() {
+            return (0, 0, 0, 0);
+        }
+        match (p0, p1) {
+            (Some(major), Some(minor)) => (major, minor, p2, p3),
+            _ => (0, 0, 0, 0),
+        }
+    }
+
+    pub fn install_kind(candidate: &str, installed: Option<&str>) -> InstallKind {
+        let Some(cur) = installed else {
+            return InstallKind::New;
+        };
+        match Self::compare_versions(candidate, cur) {
+            Ordering::Greater => InstallKind::Update,
+            Ordering::Equal => InstallKind::Same,
+            Ordering::Less => InstallKind::Downgrade,
+        }
+    }
+
+    /// Finds the highest-priority store update for an installed module matching
+    /// provenance rules (`reviewed` or same `source` as installed).
+    pub fn find_update<'a>(
+        installed: &PluginManifest,
+        source: &str,
+        online: &'a [StoreEntry],
+        running_app_version: &str,
+    ) -> Option<&'a StoreEntry> {
+        let running = NumericVersion::parse(running_app_version)?;
+        let mut best: Option<&StoreEntry> = None;
+        for entry in online {
+            if entry.manifest.id != installed.id {
+                continue;
+            }
+            if !manifest_fits_running(&entry.manifest, &running) {
+                continue;
+            }
+            if Self::install_kind(&entry.manifest.version, Some(&installed.version))
+                != InstallKind::Update
+            {
+                continue;
+            }
+            let same_source =
+                source.is_empty() || entry.source.eq_ignore_ascii_case(source);
+            if !(entry.reviewed || same_source) {
+                continue;
+            }
+            if best.map_or(true, |b| entry.reviewed && !b.reviewed) {
+                best = Some(entry);
+            }
+        }
+        best
+    }
+
+    /// Permissions requested by `next` that `installed` did not already have.
+    pub fn added_permissions(installed: &PluginManifest, next: &PluginManifest) -> Vec<String> {
+        next.permissions
+            .iter()
+            .filter(|p| !installed.permissions.iter().any(|old| old == *p))
+            .cloned()
+            .collect()
+    }
+}
+
+fn manifest_fits_running(manifest: &PluginManifest, running: &NumericVersion) -> bool {
+    let min_ok = if manifest.min_nekodrop.trim().is_empty() {
+        true
+    } else {
+        NumericVersion::parse(&manifest.min_nekodrop)
+            .map(|min| *running >= min)
+            .unwrap_or(true)
+    };
+    let api_ok = manifest.api <= PluginManifest::CURRENT_API;
+    min_ok && api_ok
+}
+
 /// Loads `{app}\modules.json`. Missing or unreadable files return an unmanaged
-/// [`EnabledModules`] where every built-in module counts as enabled.
+/// [`EnabledModules`] that preserves legacy modules only.
 pub fn load_enabled_modules(path: &Path) -> EnabledModules {
     let Ok(text) = fs::read_to_string(path) else {
         return EnabledModules::unmanaged();
     };
-    let Ok(root) = serde_json::from_str::<Value>(&text) else {
+    let Ok(root) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
         return EnabledModules::unmanaged();
     };
     let Some(obj) = root.as_object() else {
@@ -465,7 +738,7 @@ impl ModuleDialogGate {
 }
 
 // Preserve existing imports while the catalog lives in store.
-pub use crate::store::{ParsedCatalog, StoreCatalog, StoreCatalogError, StoreEntry, ThemeEntry};
+pub use crate::store::{ParsedCatalog, StoreCatalog, StoreCatalogError, ThemeEntry};
 
 #[cfg(test)]
 mod tests {
@@ -483,14 +756,14 @@ mod tests {
 
     #[test]
     fn modules_constants_and_unmanaged_default() {
-        assert_eq!(Modules::ALL.len(), 13);
+        assert_eq!(Modules::ALL.len(), 14);
         assert_eq!(Modules::VIEWS, &["radar", "list", "grid"]);
 
         let dir = test_dir("missing-file");
         let state = load_enabled_modules(&dir.join("modules.json"));
         assert!(!state.is_managed());
         for m in Modules::ALL {
-            assert!(state.has(m), "unmanaged install should enable {m}");
+            assert_eq!(state.has(m), *m != Modules::APPLE_ID_PLUS, "{m}");
         }
         assert_eq!(state.resolve_view(Some("grid")), "grid");
     }
@@ -526,18 +799,42 @@ mod tests {
             quick_share_on: true,
             huawei_share_on: true,
             finder_look: true,
+            apple_id_plus_on: true,
             ..Settings::default()
         };
         loaded.apply_to_settings(&mut settings);
         assert!(settings.quick_share_on);
         assert!(!settings.huawei_share_on);
         assert!(!settings.finder_look);
+        assert!(!settings.apple_id_plus_on);
 
-        // Corrupt JSON falls back to unmanaged (everything enabled).
+        // Legacy modules survive a corrupt file; optional account helpers must not.
         fs::write(&path, "{ not valid json").unwrap();
         let broken = load_enabled_modules(&path);
         assert!(!broken.is_managed());
         assert!(broken.has(Modules::HUAWEI));
+        assert!(!broken.has("AppleIdPlus"));
+    }
+
+    #[test]
+    fn plus_requires_a_valid_install_and_independent_consent() {
+        let dir = test_dir("plus-opt-in");
+        let path = dir.join("modules.json");
+        let mut settings = Settings { apple_id_on: true, ..Settings::default() };
+        save_enabled_modules(&path, &["radar", Modules::APPLE_ID_PLUS]).unwrap();
+        let installed = load_enabled_modules(&path);
+        installed.apply_to_settings(&mut settings);
+        assert!(!settings.apple_id_plus_on);
+        settings.apple_id_plus_on = true;
+        installed.apply_to_settings(&mut settings);
+        assert!(settings.apple_id_plus_on);
+        save_enabled_modules(&path, &["radar"]).unwrap();
+        load_enabled_modules(&path).apply_to_settings(&mut settings);
+        assert!(settings.apple_id_on && !settings.apple_id_plus_on);
+        settings.apple_id_plus_on = true;
+        fs::remove_file(&path).unwrap();
+        load_enabled_modules(&path).apply_to_settings(&mut settings);
+        assert!(settings.apple_id_on && !settings.apple_id_plus_on);
     }
 
     // ---- ModuleDialog & ModuleDialogGate tests (matching PluginSelfTest.cs) ----
@@ -602,5 +899,89 @@ mod tests {
         gate.leave(7000, false);
         assert_eq!(gate.enter(36_000), Err("too often"));
         assert_eq!(gate.enter(37_000), Ok(()));
+    }
+
+    #[test]
+    fn module_settings_store_secret_roundtrip_and_migration() {
+        struct MockCipher;
+        impl DpapiCipher for MockCipher {
+            fn protect(&self, plain: &str) -> io::Result<String> {
+                Ok(plain.bytes().map(|b| format!("{b:02x}")).collect())
+            }
+            fn unprotect(&self, encoded: &str) -> Option<String> {
+                let bytes = hex::decode(encoded).ok()?;
+                String::from_utf8(bytes).ok()
+            }
+        }
+
+        let dir = test_dir("module-settings");
+        let store = ModuleSettingsStore::new(&dir);
+        let cipher = MockCipher;
+
+        store
+            .save("sample.plugin", "token", "secret123", true, &cipher)
+            .unwrap();
+        store
+            .save("sample.plugin", "folder", r"C:\Temp", false, &cipher)
+            .unwrap();
+
+        let raw = fs::read_to_string(dir.join("sample.plugin.json")).unwrap();
+        assert!(raw.contains("dpapi:"));
+        assert!(!raw.contains("secret123"));
+
+        let loaded = store.load("sample.plugin", &cipher);
+        assert_eq!(loaded.get("token").map(String::as_str), Some("secret123"));
+        assert_eq!(loaded.get("folder").map(String::as_str), Some(r"C:\Temp"));
+
+        let mut settings = Settings::default();
+        let mut legacy = std::collections::HashMap::new();
+        let mut m = std::collections::HashMap::new();
+        m.insert("host".to_string(), "127.0.0.1".to_string());
+        legacy.insert("legacy.mod".to_string(), m);
+        settings.plugin_settings = Some(legacy);
+
+        assert!(store.migrate_from_settings(&mut settings, &cipher));
+        assert!(settings.plugin_settings.is_none());
+        assert_eq!(
+            store.load("legacy.mod", &cipher).get("host").map(String::as_str),
+            Some("127.0.0.1")
+        );
+    }
+
+    #[test]
+    fn module_updates_compare_and_apply_to_settings_sync() {
+        assert_eq!(
+            ModuleUpdates::compare_versions("1.0", "1.0.0"),
+            Ordering::Equal
+        );
+        assert_eq!(
+            ModuleUpdates::install_kind("1.2.0", Some("1.1")),
+            InstallKind::Update
+        );
+        assert_eq!(
+            ModuleUpdates::install_kind("1.0.0", Some("1.0")),
+            InstallKind::Same
+        );
+        assert_eq!(
+            ModuleUpdates::install_kind("0.9", Some("1.0")),
+            InstallKind::Downgrade
+        );
+
+        let dir = test_dir("apply-sync");
+        let path = dir.join("modules.json");
+        save_enabled_modules(&path, &["quickshare", "list"]).unwrap();
+        let mut mods = load_enabled_modules(&path);
+        let mut s = Settings {
+            drag_float_window: true,
+            accent: "pink".into(),
+            clash_link: "auto".into(),
+            device_view: "grid".into(),
+            ..Settings::default()
+        };
+        mods.apply_to_settings_sync(&mut s);
+        assert!(!s.drag_float_window);
+        assert!(s.accent.is_empty());
+        assert!(mods.has(Modules::CLASH));
+        assert_eq!(s.device_view, "list");
     }
 }

@@ -71,6 +71,10 @@ impl HardwareBackend for MockHardwareBackend {
         job();
         None
     }
+    fn repair_awdl_ipv6(&self) -> crate::awdl_ipv6::Ipv6 {
+        self.record("repair-ipv6");
+        crate::awdl_ipv6::Ipv6::Repaired
+    }
     fn still_off_bus(&self, _: &CardInfo) -> bool {
         self.record("probe-off-bus");
         true
@@ -122,6 +126,7 @@ impl HardwareBackend for MockHardwareBackend {
         self.record("radio-state");
         self.record("windows-mac");
         Native {
+            current_denied: false,
             current: self.state().current.clone(),
             saved: vec![SavedProfile {
                 ssid: "Home".into(),
@@ -285,6 +290,89 @@ fn boot(s: &Supervisor, h: &MockHardwareBackend, t: Instant) {
     h.line(r#"{"v":1,"event":"ready","channel":6}"#);
     s.tick(t);
     assert_eq!(s.snapshot()["radio"], "on")
+}
+/// awdld without IPv6 on awdl0: looked into once, and started again once mended (#504).
+#[cfg_attr(test, test)]
+fn awdl_ipv6_is_mended_once() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    boot(&s, &h, t);
+    let missing = || {
+        let mut m = h.state();
+        let generation = m.generation;
+        m.lines.push(Output {
+            generation,
+            radio: false,
+            line: "WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)".into(),
+        })
+    };
+    let count = |op: &str| h.state().ops.iter().filter(|o| *o == op).count();
+    let started = count("awdld");
+    missing();
+    s.tick(t + sec(1));
+    h.line("ready on channel 6");
+    s.tick(t + sec(2));
+    s.tick(t + sec(3));
+    assert_eq!((count("repair-ipv6"), count("awdld")), (1, started + 1));
+    missing();
+    s.tick(t + sec(4));
+    assert_eq!(count("repair-ipv6"), 1);
+}
+#[cfg_attr(test, test)]
+fn imported_radio_profile() {
+    let (s,h,t)=setup(ServiceConfig::default(),ChipKind::Iwx);
+    boot(&s,&h,t);
+    h.line("ready on channel 6");
+    s.tick(t+sec(2));
+    let initial=s.snapshot();
+    let on=!initial["highThroughput"].as_bool().unwrap();
+    let mut req=json!({"do":"radio-profile","card":"wrong","options":{"highThroughput":on,"pinChannel":44}});
+    s.dispatch(17,&req,t+sec(3));
+    assert_eq!(s.snapshot()["radioSaved"],false);
+    req["card"]=initial["hardwareId"].clone();
+    req["options"]["pinChannel"]=json!(36);
+    s.dispatch(17,&req,t+sec(3));
+    assert_eq!(s.snapshot()["radioSaved"],false);
+    req["options"]["pinChannel"]=json!(44);
+    s.dispatch(17,&req,t+sec(3));
+    assert_eq!(s.snapshot()["highThroughput"],on);
+    assert_eq!(s.snapshot()["pinChannel"],44);
+    s.dispatch(17,&json!({"do":"radio-profile","reset":true}),t+sec(4));
+    for k in ["pinChannel","highThroughput","radioSaved"]{assert_eq!(s.snapshot()[k],initial[k]);}
+}
+#[cfg_attr(test, test)]
+fn mcp_channel_trial() {
+    let (s,h,t)=setup(ServiceConfig::default(),ChipKind::Iwx);
+    boot(&s,&h,t);
+    h.line("ready on channel 6");
+    s.tick(t+sec(2));
+    for ch in [36,149]{
+        s.dispatch(17,&json!({"do":"radio-trial","key":"pinChannel","on":ch}),t+sec(3));
+        assert_eq!(s.lock().effective_pin(),if ch==149{149}else{0});
+    }
+    assert_eq!(s.snapshot()["pinChannel"],0);
+    assert_eq!(s.snapshot()["radioTrial"]["on"],149);
+    assert_eq!(s.lock().launch_config().pin_channel,149);
+    s.on_client_disconnect(17);
+    assert_eq!(s.lock().effective_pin(),0);
+}
+#[cfg_attr(test, test)]
+fn mcp_radio_trial() {
+    for disconnect in [true, false] {
+        let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+        boot(&s, &h, t);
+        h.line("ready on channel 6");
+        s.tick(t + sec(2));
+        let baseline = s.lock().config.high_throughput;
+        let req = json!({"do":"radio-trial","key":"highThroughput","on":!baseline});
+        s.dispatch(17, &req, t + sec(3));
+        assert_eq!(s.lock().launch_config().high_throughput, !baseline);
+        assert_eq!(s.lock().config.high_throughput, baseline);
+        s.on_client_disconnect(18);
+        assert!(s.lock().trial.is_some());
+        if disconnect { s.on_client_disconnect(17); } else { s.tick(t + sec(124)); }
+        assert_eq!(s.lock().launch_config().high_throughput, baseline);
+        assert!(s.lock().trial.is_none());
+    }
 }
 #[cfg_attr(test, test)]
 fn concurrent() {
@@ -596,6 +684,21 @@ fn commands() {
     assert_eq!(v[0]["pinChannel"], 44);
     assert_eq!(v[0]["keepWindowsMac"], false);
     assert_eq!(v[0]["stationWifi6"], true);
+    for (command,key) in [
+        ("data-plane-accel","dataPlaneAccel"),
+        ("station-wifi6","stationWifi6"),
+        ("coex-plan","coexPlan"),
+        ("fast-unlock","fastUnlock"),
+        ("high-throughput","highThroughput"),
+    ] {
+        assert_eq!(v[0][key], true, "{command}");
+        send(json!({"do":command,"on":false}));
+        assert_eq!(send(json!({"do":"status"}))[0][key],false,"{command}");
+    }
+    for channel in [6,44,149,0] {
+        send(json!({"do":"pin-channel","channel":channel}));
+        assert_eq!(send(json!({"do":"status"}))[0]["pinChannel"],channel);
+    }
     s.shutdown();
     assert!(!h.state().radio)
 }
@@ -731,7 +834,7 @@ fn control_contract() {
     assert_eq!(reply[0], json!({"event":"card-manual","error":""}));
     assert_eq!(s.snapshot()["manualModel"], "mt7922");
     let snapshot = s.snapshot();
-    let expected="event radio mode modeChanging stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel highThroughput dataPlaneAccel stationWifi6 supportedOptions keepWindowsMac quickReleaseOnDemand idleSeconds card manualCard manualModel wifi stationTapId detail deaf ssid scanning wifiError concurrentFallback networks known";
+    let expected="event radio mode modeChanging stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel highThroughput dataPlaneAccel stationWifi6 radioSaved radioTrial supportedOptions keepWindowsMac quickReleaseOnDemand idleSeconds card hardwareId manualCard manualModel wifi stationTapId detail deaf ssid scanning wifiError concurrentFallback networks known";
     assert_eq!(
         snapshot.as_object().unwrap().len(),
         expected.split_whitespace().count()
@@ -890,6 +993,7 @@ pub fn selftest() {
     ax201_sof_7a70_adaptive_width();
     sleep_and_wake();
     sleep_wipes_the_card();
+    awdl_ipv6_is_mended_once();
     concurrent();
     demand();
     modes();

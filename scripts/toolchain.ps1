@@ -44,6 +44,7 @@ function Initialize-Toolchain {
   if (-not (Test-Path "$kit\Include\wdf\umdf")) {
     $wdk = Join-Path (Split-Path $PSScriptRoot -Parent) 'third_party\wdk-nuget\wdk\c'
   }
+  if ($env:NEKODROP_WDK_ROOT) { $wdk = $env:NEKODROP_WDK_ROOT }
   $wdkVersion = Get-ChildItem "$wdk\bin" -Directory -ErrorAction SilentlyContinue |
                 Where-Object { $_.Name -like '10.*' -and (Test-Path "$($_.FullName)\x64\stampinf.exe") } |
                 Sort-Object Name | Select-Object -Last 1 -ExpandProperty Name

@@ -30,10 +30,11 @@ internal static class Modules
     public const string ViewRadar = "radar";
     public const string ViewList = "list";
     public const string ViewGrid = "grid";
+    public const string AppleIdPlus = "appleidplus";
     public static readonly string[] Views = [ViewRadar, ViewList, ViewGrid];
 
     public static readonly string[] All =
-        [QuickShare, Huawei, Xiaomi, LocalSend, Mta, Relay, Clash, Themes, DragFloat, Finder, ViewRadar, ViewList, ViewGrid];
+        [QuickShare, Huawei, Xiaomi, LocalSend, Mta, Relay, Clash, Themes, DragFloat, Finder, ViewRadar, ViewList, ViewGrid, AppleIdPlus];
 
     static HashSet<string>? _installed;
 
@@ -108,6 +109,7 @@ internal static class Modules
         if (!Has(DragFloat)) s.DragFloatWindow = false;
         if (!Has(Finder)) s.FinderLook = false;
         if (!Has(Themes)) s.Accent = "";
+        if (!Has(AppleIdPlus)) s.AppleIdPlusOn = false;
         ClashAuto = s.ClashLink == ClashTun.Auto;
         s.DeviceView = ResolveView(s.DeviceView);
     }

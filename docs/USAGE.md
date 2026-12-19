@@ -4,136 +4,148 @@ English · [简体中文](USAGE.zh-CN.md) · [Back to README](readme/README.en.m
 
 ## What it does
 
-- **Receive from iPhone, iPad and Mac.** nekodrop shows up in the AirDrop sheet like any Apple device. Files land in a folder you choose (default `Downloads\nekodrop`), and you can accept or decline each transfer from a notification.
-- **Send to Apple devices.** Right-click a file in Explorer and choose **Send with nekodrop**. This is on the Windows 11 first-level menu, the classic menu and *Send to*. Then pick a nearby device.
-- **Stay online.** In *Wi-Fi and AirDrop together* mode nekodrop drives the card itself. It joins your Wi-Fi on one virtual interface and runs AWDL (Apple Wireless Direct Link) on the other. Windows sees your internet connection as a wired adapter called **nekodrop**.
-- **Manage Wi-Fi.** Scan for networks, join hidden networks and automatically connect using saved Windows profiles. For campus, hotel or airport Wi-Fi with web sign-in, open the sign-in page from the current connection in the Wi-Fi window.
-- **Recover by itself.** A service watches the radio, the AWDL daemon and the AirDrop engine and restarts whatever stops. It starts with Windows.
-- **A small panel by the tray**, in Chinese and English, light and dark. It slides up from the tray icon or your shortcut (Win+Shift+D unless you record your own) and goes away when you click elsewhere. Nearby devices sit on a radar (or a list), with motion on Windows' own Fluent curves: a blue wave, a steady ring, and live transfer speed (`MB/s` / `KB/s`, toggleable in Settings) while sending or receiving, then green with a check mark.
-- **Who can send to you, from the AirDrop mark.** Click the mark at the top left: **Receiving Off**, **Contacts Only** or **Everyone**, as on an iPhone. Supports configurable auto-accept (**Off**, **Contacts**, or **Everyone**), media format preference (**Compatible** JPEG/H.264 or **Original** HEIC/HEVC with optional sibling JPG conversion), toast image previews with one-click copy to clipboard, and automatic post-transfer BLE re-pulse so iPhones re-appear cleanly after large sends.
-- **Contacts Only (experimental).** Sign in to your Apple ID on the PC (with automatic `-27952` / 2FA 503 retries and redacted sign-in log export), or import a Mac's AirDrop certificate, and the PC shows up on your own iPhone like one of your Macs and works with iPhones set to Contacts Only. See [Contacts Only](#contacts-only-apple-id-experimental).
-- **Windows Share sheet.** nekodrop is in Explorer's and other apps' Share panel.
+- **Receive from iPhone, iPad, and Mac.** Your PC shows up in the Apple AirDrop sheet like any Apple device. Files land in the folder you choose (default `Downloads\nekodrop`, with optional auto-sorting by file type), and you can accept or decline each transfer right from the Windows notification.
+- **Send from anywhere.**
+  - Right-click files in Explorer → **Send with nekodrop** (Windows 11 top-level menu, classic menu, and *Send to*), or pick nekodrop in the Windows **Share** sheet.
+  - Drag files, links, or browser-cached images onto the main panel, a device bubble, or the floating drag-to-send window.
+  - Press `Ctrl+V` (or click **Paste**) in the main panel to send clipboard files, screenshots, URLs, or text.
+  - Select files in Explorer and press your global shortcut (`Win+Shift+D` by default; customizable in Settings).
+- **Six sharing protocols + cross-ecosystem relay.** Beyond native AirDrop (up to **74.6 MB/s** measured with the Rust engine), nekodrop includes **OPPO Share** (OPPO / OnePlus / realme), **Xiaomi Share** (two-way Lyra with account + QR fallback), **Google Quick Share**, **Huawei Share** (separate GPL-3.0 process), and **LocalSend v2**, plus rule-based one-way or two-way relay across ecosystems.
+- **Stay online while using AirDrop.** On cards that support Concurrent mode, nekodrop drives the Wi-Fi chip directly — one virtual interface joins your Wi-Fi router while the other runs AWDL. Windows sees your internet connection as a virtual Ethernet adapter named **nekodrop**. The built-in Wi-Fi view supports scanning, hidden networks, auto-joining saved Windows profiles, and captive-portal sign-in pages.
+- **Native Rust + GPUI desktop client (`v3.3.4+` Stable).** Zero .NET, zero WebView2. The unified window combines Home and Settings behind a collapsible sidebar (`☰`, remembering independent Home/Settings widths, sliding away from the taskbar, staying open on click-away, and remembering its dragged position). Supports native Windows **Mica / Mica Alt / Acrylic / Solid** materials, 9 instant-switch UI languages, a top-bar light/dark/system toggle, a live **card corner-radius** slider, a **UI font selector** with automatic Windows font validation & fallback, and **touch gestures** for single-finger tap, list scrolling, and slider dragging (`v3.3.6+`).
+- **Radar, List, Grid, and Finder-style views.** Nearby devices appear on a fixed-center radar with a soft breathing halo and progress arcs, or in List, Grid, or a macOS Finder-like window. Outbound AirDrop sends stay bound to the selected peer's certificate handle so retries never target a namesake.
+- **Rich Windows notifications & clipboard integration.** Received photos show inline previews with one-click copy; videos show extracted cover frames; `.url` / `.webloc` web links fetch Bilibili (`b23.tv`) and YouTube titles and covers; received plain text and Apple Notes copy straight to the clipboard. Supports 3-tier auto-accept (**Off**, **Contacts**, **Everyone**) and media format preference (**Compatible** JPEG/H.264 or **Original** HEIC/HEVC with optional sibling JPG conversion).
+- **Contacts Only (Apple ID).** Sign in with your Apple ID (including the optional **Apple ID Plus** module for security-key accounts) or import a Mac's AirDrop certificate so your PC appears on your iPhone like a Mac and works with Contacts Only devices.
+- **Self-healing background service.** `NekoDropService` supervises the radio, AWDL daemon, and protocol engines, restarting anything that exits. A Windows Job object ensures radio processes are cleaned up automatically if the service crashes.
 
-## Screenshots
+## Interface Preview
 
-A small panel that slides up beside the tray (click the tray icon, or press the shortcut) and goes away when you click elsewhere: nearby iPhones and Macs on a radar (or as a list), the AirDrop mark that switches who can send to you, the status and quick controls in the title bar, settings in five tabs, one accent colour you can switch (or colourful), light and dark. While files come in, a progress ring turns around "This PC", which turns green with a check mark when they are saved. The global shortcut is Win+Shift+D unless you record your own in Settings.
+Starting with `v3.3.4`, Home and Settings live in one native GPUI window. Expand or collapse the left rail anytime, switch themes from the top right, drop or paste files on Home, and jump straight to **About & Updates** or **Wi-Fi** from the bottom of the sidebar.
 
 <table>
   <tr>
-    <td align="center"><img src="screenshots/main-radar.png" width="280" alt="Main window: radar"><br><sub>Radar: a request to answer, sending, sent, declined</sub></td>
-    <td align="center"><img src="screenshots/main-list-dark.png" width="280" alt="Main window: list, dark"><br><sub>List, dark</sub></td>
-    <td align="center"><img src="screenshots/send.png" width="230" alt="Send window"><br><sub>Right-click a file → Send with nekodrop</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="screenshots/settings.png" width="280" alt="Settings"><br><sub>Settings: accent colour, your own shortcut</sub></td>
-    <td align="center"><img src="screenshots/settings-appleid.png" width="280" alt="Settings: Apple ID"><br><sub>Apple ID and Contacts Only (experimental)</sub></td>
-    <td align="center"><img src="screenshots/wifi.png" width="250" alt="Wi-Fi window"><br><sub>nekodrop's own Wi-Fi</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="screenshots/tray.png" width="260" alt="Tray menu"><br><sub>Tray menu</sub></td>
-    <td align="center" colspan="2"><img src="screenshots/motion-send.png" width="560" alt="Sending, frame by frame"><br><sub>Sending, frame by frame: the ring fills, turns green, a check is drawn</sub></td>
+    <td align="center"><img src="screenshots/gpui-home.png" width="320" alt="Main window: radar and recent transfers"><br><sub>Home: fixed-center radar, drop/paste zone, recent transfers</sub></td>
+    <td align="center"><img src="screenshots/gpui-settings.png" width="440" alt="Settings: general and appearance"><br><sub>Settings: receive folder, sort by type, accent colour, card radius</sub></td>
   </tr>
 </table>
 
 ## Install
 
-1. Download `nekodrop-<version>-setup.exe` from [Releases](../../../releases) and run it.
-2. The installer:
-   - copies the files to `C:\Program Files\nekodrop`;
-   - creates a code-signing certificate **on your PC**, signs the small register-proxy driver with it, trusts it, and **deletes the private key**, so nothing else can ever be signed with it;
-   - creates the TAP adapter **nekodrop** (TAP-Windows, signed by OpenVPN);
-   - adds two inbound firewall rules, link-local addresses only (`TCP 8771-8779, 18771-18779, 28771-28779` to avoid Hyper-V excluded port blocks, `UDP 5353`);
-   - installs and starts the **NekoDropService** service.
-3. The tray icon (the purple cat) appears. Open it and turn on **Allow receiving**.
+> **Download only from official channels:** [GitHub Releases](../../../releases) or [nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/en/). Avoid third-party lookalike sites.
 
-On first start nekodrop takes the Wi-Fi card away from the Intel driver and reconnects you to the network Windows was using. The Windows Wi-Fi icon disappears; use nekodrop's **Wi-Fi…** window instead.
+1. Download `nekodrop-<version>-setup.exe` and run it (`v3.3+` installers are slimmed down to **~19 MB**).
+2. Setup will:
+   - copy files to `C:\Program Files\nekodrop`;
+   - **download only the Wi-Fi firmware your card needs** (checks local cache first, downloads on demand, and verifies SHA-256 before stopping any old service — internet access may be needed on first install);
+   - generate a local code-signing certificate **on your PC**, sign and trust the tiny UMDF register-proxy driver, and **immediately delete the private key** (supported USB cards use WinUSB instead);
+   - create the **nekodrop** TAP virtual adapter (TAP-Windows, signed by OpenVPN);
+   - add inbound link-local-only firewall rules (`TCP 8771-8779, 18771-18779, 28771-28779` to avoid Hyper-V excluded port blocks, and `UDP 5353`);
+   - install and start **NekoDropService**.
+3. The cat icon appears in the system tray. Open the panel and verify receiving is set to **Everyone** or **Contacts Only**.
+
+- **SmartScreen notice:** Release installers are signed via SignPath (currently using SignPath's test certificate until the production SignPath Foundation certificate is issued, so SmartScreen may still prompt). See [Code Signing Policy](CODE-SIGNING.md).
+- **Upgrading from older versions:** Running the new installer keeps your settings, signed-in accounts, history, and plugins while cleaning up legacy `v3.2.x` WPF files. If you ever need the legacy C# WPF client as a fallback, `v3.2.0` stays available on Releases.
+- **LAN-share-only cards** (such as Intel AC 3165): Setup keeps Windows' native Wi-Fi driver untouched so you can use Xiaomi Share, LocalSend, Quick Share, and other LAN protocols immediately.
+
+On first start in Concurrent mode, nekodrop takes the Wi-Fi card from the vendor driver and automatically reconnects to the Wi-Fi network Windows was using. The Windows Wi-Fi icon disappears; manage Wi-Fi from nekodrop's **Wi-Fi** panel at the bottom of the sidebar or from the tray menu.
 
 ### Updates
 
-nekodrop checks GitHub for a newer release a minute after it starts and then every 6 hours, resolving your current Windows system proxy dynamically and falling back to browser-style `github.com` web endpoints if `api.github.com` is blocked or rate-limited ([#62](../../../issues/62)). When it finds one, a notification offers **Update**. nekodrop downloads the installer with live download speed (`KB/s` / `MB/s`, [#64](../../../pull/64)), checks it against the SHA-256 GitHub publishes for it, and runs it (Windows asks for administrator rights). It never installs anything on its own. *Settings → About & updates* lets you toggle update checks, choose whether preview releases count, delete the downloaded installer after a successful install ([#44](../../../pull/44)), pick whether to open the **Main panel** or start in the **Tray** after an update ([#71](../../../pull/71)), or click **Check now**. There are two channels: **Stable** releases (currently `v2.2.8`), and **Preview** releases built as fixes land. Previews are included by default; untick *Include preview releases* to get only stable ones.
+nekodrop checks GitHub for updates one minute after startup and every 6 hours thereafter, respecting your Windows system proxy and falling back to mirrors if GitHub is unreachable. When an update is available, a notification offers **Update**. nekodrop verifies the SHA-256 published on GitHub before running the installer (the cat icon animates fill progress while downloading in `v3.3.6+`) and never installs silently without confirmation.
+
+From the **About & Updates** page you can:
+- click **Check for updates** or inspect **Release notes**;
+- expand **Update settings** to toggle auto-check, include or exclude preview releases, choose the download source (Auto / GitHub / Mirror), or auto-delete the installer after installation;
+- click **Generate diagnostic report** or **Collect logs**, and jump to the website, GitHub Wiki, Issues, QQ group (`1137780084`), Telegram channel, License, and Credits.
+
+There are two release channels:
+- **Stable:** currently `v3.4.0`;
+- **Preview:** built as fixes and new features land (e.g. `v3.3.6`). Untick *Include preview releases* to stay on Stable only.
 
 ### Uninstall
 
-Use *Settings → Apps → nekodrop → Uninstall*, or run `uninstall.ps1` in the install folder. Uninstalling gives the card back to the Intel driver, then removes the service, the driver package, the certificate trust and the firewall rules.
+Use *Windows Settings → Apps → nekodrop → Uninstall*, or run `uninstall.ps1` in `C:\Program Files\nekodrop`. Uninstalling hands the Wi-Fi card back to its vendor driver, then removes the service, driver package, local certificate trust, and firewall rules.
 
-## Usage
+## Everyday Usage
 
 | I want to… | Do this |
 |---|---|
-| Receive | Keep receiving on (the AirDrop mark at the top left is coloured, not grey). On the iPhone, tap Share → AirDrop and pick your PC's name |
-| Choose who can send to me | Click the AirDrop mark: **Receiving Off**, **Contacts Only** (experimental, Settings → Apple ID) or **Everyone** |
-| Send | Right-click files → **Send with nekodrop** → pick a device. Or select files in Explorer and press the shortcut (Win+Shift+D by default) |
-| Change Wi-Fi | Tray → **Wi-Fi…**: pick a network, enter the password, Connect |
-| Hidden network | **Wi-Fi…** → *Hidden network*: type the SSID and password |
-| Sign in to campus or hotel Wi-Fi | After connecting, open **Wi-Fi…** from the tray and click **Open sign-in page** under the current connection. If you're already signed in, you can keep using the network. |
-| Give the card back to Windows | Tray → *Wi-Fi and AirDrop* → **Take the card on demand** |
-| Change name, folder or language | Tray → **Settings…** |
-| Change the shortcut | Settings → General: click the shortcut, press the new keys |
+| Receive files | Keep receiving on (top status bar shows *Ready*). On your iPhone, tap Share → AirDrop and select your PC |
+| Choose who can send | Click the receiving status in the top bar or tray menu: **Receiving Off**, **Contacts Only** (configure under Settings → Accounts), or **Everyone** |
+| Send files or links | Right-click files → **Send with nekodrop**, drag onto the main panel or floating drop window, or press `Ctrl+V` on Home to paste clipboard files, screenshots, URLs, or text |
+| View transfer history | Switch between *Recent received* / *Recent sent* on Home, or click **All history** |
+| Change Wi-Fi / hidden network | Open **Wi-Fi** from the bottom of the left rail or tray menu; pick a network or choose *Hidden network* |
+| Campus / hotel sign-in page | After connecting, open **Wi-Fi** and click **Open sign-in page** under the current connection |
+| Hand the card back to Windows | Tray or Settings → *Networking mode* → **Take the card on demand** |
+| Change device name, save folder, auto-sort | Settings → **General** |
+| Change theme, corner radius, font, or language | Settings → **General** (toggle Light / Dark / System anytime from the top-right icon) |
+| Change global shortcut | Settings → **General**, click the shortcut field and press your new key combo (default `Win+Shift+D`) |
 
-### Modes
+### Networking Modes
 
 | Mode | Internet | AirDrop |
 |---|---|---|
-| **Wi-Fi and AirDrop together** (default) | Through nekodrop's own Wi-Fi connection (adapter "nekodrop") | Always available |
-| **Take the card on demand** | The normal Intel driver | nekodrop takes the card when an iPhone nearby opens AirDrop or you send. Internet drops during the transfer |
-| **AirDrop off** | An MT7925 already connected through nekodrop keeps its Wi-Fi connection. In other cases Windows manages Wi-Fi. | Off |
+| **Wi-Fi and AirDrop together (Concurrent)** | Through nekodrop's own Wi-Fi connection ("nekodrop" virtual adapter) | Always available |
+| **Take the card on demand** | Native Windows vendor driver at full speed | nekodrop takes the card only when a nearby iPhone opens AirDrop or you send, then hands it right back (card is offline during the transfer) |
+| **AirDrop off / paused** | MT7925 keeps its active nekodrop Wi-Fi connection; other cards return Wi-Fi to Windows | Off |
 
-### Wi-Fi security
+> Some adapters (Realtek PCIe/USB cards, Intel BE200, MT7921/MT7927) support On-Demand only. See [Card Compatibility](COMPATIBILITY.md) for the full list.
 
-| Network | Together mode |
+### Supported Wi-Fi Security (Concurrent Mode)
+
+| Network type | Together mode |
 |---|---|
 | Open | ✅ |
-| WPA/WPA2-Personal | ✅ |
-| WPA2/WPA3 transition | ✅ (joins with WPA2) |
-| WPA2 with protected management frames required, WPA2-PSK-SHA256 | 🧪 0.1.12, untested on hardware |
-| Captive portal | ✅ open the sign-in page from the Wi-Fi window |
+| WPA / WPA2-Personal | ✅ |
+| WPA2 / WPA3 transition | ✅ (joins with WPA2) |
+| WPA2 with PMF required, WPA2-PSK-SHA256 | 🧪 Experimental |
+| Captive portal (web login) | ✅ Open sign-in page from the Wi-Fi panel |
 | Hidden SSID | ✅ |
-| WPA3-Personal only (SAE) | 🧪 0.1.12, untested on hardware (hash-to-element-only networks, mostly 6 GHz, not yet) |
-| Enhanced Open (OWE) | 🧪 0.1.12, untested on hardware |
-| WPA2/WPA3-Enterprise (802.1X, PEAP…) | ❌ not yet. nekodrop switches to *on demand* |
-| WEP, WPA/TKIP | ❌ (insecure; not planned) |
+| WPA3-Personal only (SAE) | 🧪 Experimental (hash-to-element-only networks, mostly 6 GHz, not yet supported) |
+| Enhanced Open (OWE) | 🧪 Experimental |
+| WPA2 / WPA3-Enterprise (802.1X, PEAP…) | ❌ Not yet supported; falls back to On-Demand |
+| WEP, WPA/TKIP | ❌ Insecure; not planned |
 
-### Contacts Only (Apple ID, experimental)
+### Contacts Only (Apple ID & Apple ID Plus)
 
-Settings → **Apple ID**: turn on the experimental switch at the top, then choose who can send to this PC, **Everyone** or **Contacts Only**. Contacts Only needs an AirDrop identity like a Mac's, which you get one of two ways:
+Configure an Apple ID identity under **Settings → Accounts** to enable **Contacts Only** receiving and let your own iPhone see this PC just like one of your Macs:
 
-- **Sign in with Apple ID** on this PC. nekodrop asks Apple for an AirDrop certificate the way a Mac does (WirDrop's `appleid`, MIT), keeps it renewed and reads your iCloud contacts. The first sign-in downloads a component of iCloud for Windows from Apple (about 160 MB; iCloud isn't installed). The password is used once and never stored.
-- **Import from a Mac** signed in to your Apple ID: export `certificate.pem`, `key.pem` and `validation_record.cms` with [airdrop-keychain-extractor](https://github.com/seemoo-lab/airdrop-keychain-extractor) (it needs SIP partly off), pick their folder (and, optionally, your contacts as a `.vcf`) in the import window.
+- **Standard Apple ID sign-in:** Requests an AirDrop certificate from Apple just like a Mac (based on WirDrop's `appleid`, MIT), renews it automatically, and reads iCloud contacts (you can also import a `.vcf` contact file after signing in). First sign-in downloads a ~160 MB iCloud for Windows component from Apple (iCloud itself is not installed). Includes automatic `-27952` / 2FA 503 retries; your password is used once and never stored.
+- **Apple ID Plus (`v3.3.5+`, optional):** For Apple ID accounts protected by hardware security keys (FIDO). Install under **Settings → Plugins → Account** and explicitly enable in Apple ID settings (see [APPLE-ID-PLUS.md](APPLE-ID-PLUS.md)).
+- **Import from a Mac:** Export `certificate.pem`, `key.pem` (encrypted PEM keys are supported with a passphrase prompt), and `validation_record.cms` on a Mac signed in to your Apple ID using [airdrop-keychain-extractor](https://github.com/seemoo-lab/airdrop-keychain-extractor), then select the folder in the import dialog (optionally with a `.vcf` contacts export).
 
-With an identity, your own iPhone lists this PC like one of your Macs, and iPhones set to Contacts Only see it when your Apple ID's e-mail or phone number is in their contacts. The receiver's Contacts Only filter reads the sender's record without checking Apple's signature, so it is a filter, not proof. Confirmed working by the maintainer on 2.1.0.
+Receiver-side Contacts Only filtering checks the sender's record against your contact hashes without verifying Apple's certificate chain signature; it is a convenience filter rather than cryptographic identity proof.
 
-### Experimental features
+### Multi-Ecosystem Sharing & Relay
 
-In *Settings → Experimental*, all off by default; turning one off restores the old behaviour exactly. (Graduated from here and always on: aggregated sending, A-MPDU, in 0.1.35; balanced Bluetooth coexistence on Intel cards in 0.1.37, which lets the Bluetooth beacon through so the PC finds iPhones and Macs in seconds, thanks to [@XXD051030](https://github.com/XXD051030), [#26](../../../pull/26).)
+Enable protocols as needed in **Settings → Sharing & relay** (turning one off immediately stops its engine process and frees memory):
 
-- **OPPO Share (`v2.3.3`+, called Android Share before `v3.1.8`)**: send and receive files with OPPO / OnePlus / realme phones on the same Wi-Fi, found over Bluetooth. In Concurrent mode Android → PC is fast; PC → Android drops to about 2 MB/s on routers that ignore `ADDBA`, so switch to On Demand or use Ethernet / a second card for big uploads.
-- **LocalSend (`v2.3.5`+)**: send to and receive from devices running [LocalSend](https://localsend.org/) (Android, iPhone, Mac, Windows, Linux) on the same Wi-Fi or local network. They show up on the radar and in Explorer's **Send with nekodrop**. Uses TCP / UDP port 53317, so the official LocalSend app cannot run on the same PC. Receivers that ask for a PIN are not supported yet.
-- **Quick Share (`v2.4.0`+)**: turn it on in *Settings → Sharing & relay*; off by default. Send and receive files with Pixel, Samsung and other Android phones that have Quick Share built in, on the same Wi-Fi or local network, with no app on the phone. Set the phone's Quick Share visibility to Everyone; when receiving, check that the code matches on both devices before accepting (there is no Always accept). Account contacts, text and Wi-Fi Direct are not supported yet, and Quick Share devices cannot be used in relay rules. IPv4 LAN only, on TCP 53318 and mDNS (UDP 5353). Please report your phone model, Android version and transfer direction in [#128](../../../issues/128).
-- **Huawei Share (`v2.4.3`+)**: turn it on in *Settings → Sharing & relay*; off by default. Send and receive files with Huawei and HarmonyOS phones and tablets on the same Wi-Fi or local network, with no app on the phone. For the first transfer set Huawei Share on the phone to Everyone; after that "Devices shared with" works too. The protocol code is [anDrop](https://github.com/TakeruF/androp)'s Huawei Share implementation (GPL-3.0), run in its own process; anDrop's author tested both directions on a Huawei Pura 70 with HarmonyOS 7, but it has **not yet been tested with a Huawei device on Windows**. Like Quick Share it has no Always accept and cannot be used in relay rules. IPv4 LAN only, on UDP 5684 (discovery) and TCP 38790–38819 (receiving).
-- **Relay (rules from `v2.3.5`)**: add rules in *Settings → Sharing & relay*; each says whose files go on to which device, in any mix of iPhone, OPPO Share and LocalSend devices, and a pair can be added both ways at once. A diagram above the rules shows where each device's files go, with arrows into the same device in the same colour. Each source has one destination; only the sources in the rules are accepted and passed on automatically, and anyone else's files are received as usual. If the destination is not around, the files stay on the PC. AirDrop and OPPO Share devices are recognised by name (add them again after renaming a phone), LocalSend devices by their certificate fingerprint. After upgrading from an older version, add rules before the relay works. Quick Share and Huawei Share devices cannot be added to rules yet.
-- **Bluetooth diagnostic scan**: one click lists nearby share advertisements with MAC addresses and other private fields redacted, for reporting phones that don't show up.
-- **Experimental Wi-Fi 6 internet (`v2.3.4`+, Intel only, not the 9560)**: nekodrop's own Wi-Fi joins a Wi-Fi 6 router with Wi-Fi 6 (802.11ax); other routers are joined with Wi-Fi 5 as before. A conservative profile for now: single-user, up to two streams, 80 MHz, no 6 GHz (Wi-Fi 6E). Speed is still mostly limited by time sharing with AirDrop, so gains are modest; turn it off if the network won't connect or drops.
-- **High-throughput mode (Wi-Fi 6 HE80 + MTU 1500)** (inspired by [`YiHoooong/owly`](https://github.com/YiHoooong/owly/tree/feat/windows-mtkradio)): advertises Apple AWDL Wi-Fi 6 (HE80) in 5 GHz 80 MHz and raises `awdl0` MTU from `1450` to `1500`. Combined with the lock-free 4+4 MiB SHM data plane, 8 KiB RX DMA, 8 MiB Wintun ring, fair-polled `ev_win.c`, and streaming receive, AX201 reaches **50+ MiB/s (~53 MB/s)** in both directions.
-- **Time sharing when Wi-Fi and AirDrop use different channels**: tells the iPhone when the PC is away with the router. With nekodrop's Wi-Fi on another 5 GHz channel, one AX211 heard no AirDrop frame without it ([#35](../../../issues/35)); on one AX200 speeds went both up and down ([#4](../../../issues/4)).
-- **Faster unlock of a passive 5 GHz channel**: scans sooner so cards that refuse the country code can transmit earlier ([#11](../../../issues/11)).
-- **Standby BLE beacon (`NEKODROP_BLE_STANDBY=1`)**: optional environment variable contributed in [#69](../../../pull/69) (off by default) to keep the BLE AirDrop advertisement active while receiving on standby.
+- **OPPO Share (MTA v1 / v2):** Two-way transfers with OPPO / OnePlus / realme phones on the same Wi-Fi, discovered over Bluetooth. In Concurrent mode Android → PC is fast; PC → Android can be slow on routers that ignore `ADDBA` — switch to On-Demand or use Ethernet / a second NIC for large uploads.
+- **Xiaomi Share (HyperOS / MIUI):** Sign in once via QR code for native two-way Lyra / mDNS sharing (with same-account auto-accept), or use the no-login QR fallback. Works purely over LAN, even on cards without AWDL support (such as Intel AC 3165).
+- **Google Quick Share:** Two-way transfers with Pixel, Samsung, and other Android devices with built-in Quick Share over LAN (multi-NIC + BLE/RFCOMM), with no extra phone app. Verify the pairing code before accepting; supports files and web URLs.
+- **Huawei Share (experimental):** Two-way LAN sharing with Huawei / HarmonyOS phones and tablets. Powered by [anDrop](https://github.com/TakeruF/androp) (GPL-3.0) in its own `nekodrop-huaweishare.exe` process; prefers the station TAP interface in Concurrent mode.
+- **LocalSend v2:** Two-way file and URL sharing with any device running [LocalSend](https://localsend.org/) (Android, iOS, macOS, Windows, Linux) over mTLS on port `53317`. Devices appear right on the radar. Avoid running the official LocalSend app on the same PC at the same time.
+- **Rule-based cross-ecosystem relay:** Define "from device → to device" rules (or add two-way pairs in one click) to automatically receive and forward files and text attachments across AirDrop, OPPO Share, and LocalSend. Only sources matching a rule are auto-forwarded; if the destination is offline, files stay safely on your PC.
+
+### Advanced & Experimental Options
+
+Available under **Settings → Adapter & advanced**:
+
+- **High-throughput mode (Wi-Fi 6 HE80 + MTU 1500):** Advertises Apple AWDL Wi-Fi 6 (HE80) in 5 GHz 80 MHz and raises `awdl0` MTU to `1500`. Combined with the Rust engine and lock-free SHM data plane, AX201, MT7922, and MT7925 reach **40–74 MB/s** in real-world tests.
+- **Cross-channel time sharing:** Signals to Apple devices when nekodrop's Concurrent Wi-Fi is on a different 5 GHz channel than AirDrop (44 / 149); you can also pin a fixed AirDrop channel.
+- **Experimental Wi-Fi 6 internet (Intel):** Joins Wi-Fi 6 routers with 802.11ax in Concurrent mode (conservative profile, no 6 GHz). Turn off if connections drop.
+- **Bluetooth diagnostic scan:** Scans nearby sharing advertisements with MAC addresses and private fields automatically redacted for bug reports.
+- **Standby BLE beacon (`NEKODROP_BLE_STANDBY=1`):** Optional environment variable (off by default) to keep a low-duty-cycle BLE AirDrop advertisement active while idle.
 
 ### A device does not appear in the list
 
-The Apple device has to be listening for AirDrop before it can list anyone, and
-its AWDL stack can get stuck: the phone keeps spinning and never shows the PC,
-while the PC shows the phone and transfers *from* the phone still work.
+An Apple device must enter AirDrop listening mode before it lists nearby receivers, and iOS/macOS's AWDL stack occasionally gets stuck: the phone spins endlessly and never lists the PC, while the PC sees the phone and transfers *from* the phone still work.
 
-On an iPhone 14 Pro (iOS 18.7.8, 2026-11-28) the only thing that fixed it was to
-**restart the phone**. Nothing on the PC side changed: the MIF nekodrop sends is
-the same one a Mac sends, and the very same build listed the PC on other iOS
-versions.
+Try these steps on the Apple device first:
 
-Try these first, in this order:
+1. **Restart the Apple device** (the most reliable fix on stuck iOS 18+ stacks);
+2. Toggle Bluetooth off and on, then Wi-Fi off and on;
+3. Set AirDrop to *Everyone for 10 Minutes* and leave the share sheet open;
+4. Unlock the device and disable Focus mode.
 
-1. restart the Apple device;
-2. switch its Bluetooth off and on, then its Wi-Fi off and on;
-3. set AirDrop to "Everyone for 10 minutes" and leave the share sheet open;
-4. unlock the device and turn off any Focus mode.
-
-Only then collect data from the PC; `docs/SUPPORT.md` says what helps.
+If the issue persists, export a redacted report from **About & Updates → Generate diagnostic report** — see [Troubleshooting & Diagnostics](SUPPORT.md).

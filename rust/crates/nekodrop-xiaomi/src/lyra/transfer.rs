@@ -8,6 +8,8 @@ use uuid::Uuid;
 
 const IDLE: Duration = Duration::from_secs(120);
 const LANES: u8 = 8;
+// Phones pick the outbound count; the receive offer is independently capped at eight.
+const MAX_SEND_LANES: u32 = 32;
 /// Chunks wait here when one lane is ahead of another: two of the largest per lane.
 const MAX_BUFFERED: usize = LANES as usize * 2 * MAX_CHUNK;
 pub struct Job {
@@ -53,7 +55,7 @@ async fn describe(p: &Path) -> Result<WireFileInfo> {
         .and_then(|s| s.to_str())
         .ok_or("invalid name")?;
     let mut f = File::open(p).await?;
-    let mut buf = vec![0; 256 * 1024];
+    let mut buf = vec![0; nekodrop_transfer::tuning::size("xiaomi-lyra", "hashRead")];
     let mut hash = Sha256::new();
     loop {
         let n = f.read(&mut buf).await?;
@@ -74,26 +76,31 @@ impl Job {
             json!({"event":"send","state":"sending","id":self.id,"done":n,"total":total})
         })
     }
-    pub async fn send(&self, mut m: Media, paths: Vec<PathBuf>) -> Result<&'static str> {
+    pub async fn send(&self, m: Media, paths: Vec<PathBuf>) -> Result<&'static str> {
+        self.send_on(m, paths, nekodrop_transfer::tuning::value("xiaomi-lyra","sendLanes") as u32).await
+    }
+    async fn send_on(&self, mut m: Media, paths: Vec<PathBuf>, limit: u32) -> Result<&'static str> {
         let h = m.recv(1).await?;
         let port = h.num(3)?.try_into()?;
         let key = h.get(4)?;
         let count = h.num(5)?;
         ensure(
-            (1..=16).contains(&count) && port != 0 && key.len() == 16,
+            (1..=MAX_SEND_LANES).contains(&count) && port != 0 && key.len() == 16,
             "invalid MiExpress handshake",
         )?;
         let mut lanes = vec![];
-        for _ in 0..count {
+        for _ in 0..count.min(limit) {
             let s = TcpSocket::new_v4()?;
             s.bind(SocketAddrV4::new(self.local, 0).into())?;
-            lanes.push(
-                timeout(
-                    Duration::from_secs(10),
-                    s.connect(SocketAddrV4::new(self.peer, port).into()),
-                )
-                .await??,
+            let lane = timeout(
+                Duration::from_secs(10),
+                s.connect(SocketAddrV4::new(self.peer, port).into()),
             )
+            .await??;
+            // Like the original MiExpress lanes, flush short packet tails
+            // without waiting for the next turn of the round-robin writer.
+            lane.set_nodelay(true)?;
+            lanes.push(lane);
         }
         let id = random_id() as i32;
         let mut request = msg!(FileSendRequestBody,request_id:id,device_name:self.name.clone(),job_id:Uuid::new_v4().to_string());
@@ -132,7 +139,7 @@ impl Job {
                 "invalid stream begin",
             )?;
             let mut file = File::open(p).await?;
-            let mut buf = vec![0; 65536];
+            let mut buf = vec![0; nekodrop_transfer::tuning::size("xiaomi-lyra", "fileRead")];
             let mut offset = 0;
             let mut lane = 0;
             let mut digest = Sha256::new();
@@ -178,6 +185,7 @@ impl Job {
         mut m: Media,
         mut answer: watch::Receiver<Option<bool>>,
     ) -> Result<Vec<String>> {
+        let lanes=nekodrop_transfer::tuning::value("xiaomi-lyra","receiveLanes") as u8;
         let listener = TcpListener::bind((self.local, 0)).await?;
         let key = rand::random::<[u8; 16]>();
         m.send(
@@ -187,7 +195,7 @@ impl Job {
                 int(2, 0),
                 int(3, listener.local_addr()?.port() as u32),
                 bytes(4, &key),
-                tlv(1, 5, &[LANES]),
+                tlv(1, 5, &[lanes]),
                 tlv(1, 6, &[0]),
             ],
         )
@@ -206,27 +214,40 @@ impl Job {
             )?;
             list.push(json!({"name":file.name(),"size":file.size(),"type":file.mime_type()}))
         }
+        // Only a phone that proved the same Xiaomi account reaches this point
+        // (Session::inbound authenticates the channel first), so the desktop may
+        // apply the user's auto-accept choice to it (#511).
         emit(
-            json!({"event":"asked","id":self.id,"sender":self.name,"model":"Xiaomi HyperOS","address":self.peer,"peer":self.peer,"waits":true,"files":list,"total":total}),
+            json!({"event":"asked","id":self.id,"sender":self.name,"model":"Xiaomi HyperOS","address":self.peer,"peer":self.peer,"waits":true,"trusted":true,"files":list,"total":total}),
         );
         let accept = matches!(timeout(IDLE,answer.wait_for(|a|a.is_some())).await,Ok(Ok(v)) if *v==Some(true));
         m.envelope(envelope(2,msg!(FileSendRequestResponseBody,request_id:offer.request_id(),reject_reason:u64::from(!accept)))).await?;
         ensure(accept, "declined")?;
-        let (tx, mut rx) = mpsc::channel(LANES as usize);
-        let mut readers = JoinSet::new();
-        timeout(Duration::from_secs(30), async {
-            while readers.len() < LANES as usize {
-                let (mut s, addr) = listener.accept().await?;
-                if addr.ip() != self.peer {
+        let (tx, mut rx) = mpsc::channel(lanes as usize);
+        // Some phones open fewer data lanes than advertised. Serve control
+        // frames immediately and admit additional lanes in the background.
+        // Dropping this scope cancels both the accept loop and its readers.
+        let peer = self.peer;
+        let mut acceptor = JoinSet::new();
+        acceptor.spawn(async move {
+            let mut readers = JoinSet::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while readers.len() < lanes as usize {
+                let Ok(Ok((mut s, addr))) =
+                    tokio::time::timeout_at(deadline, listener.accept()).await
+                else {
+                    break;
+                };
+                if addr.ip() != peer {
                     continue;
                 }
                 let tx = tx.clone();
                 readers.spawn(async move {
-                    loop {
-                        // A lane the phone is done with; the others may still be busy.
-                        let Some(c) = read_chunk(&mut s, &key).await.transpose() else {
-                            break;
-                        };
+                    if let Err(err) = s.set_nodelay(true) {
+                        let _ = tx.send(Err(err.into())).await;
+                        return;
+                    }
+                    while let Some(c) = read_chunk(&mut s, &key).await.transpose() {
                         let stop = c.is_err();
                         if tx.send(c).await.is_err() || stop {
                             break;
@@ -234,11 +255,10 @@ impl Job {
                     }
                 });
             }
-            Ok::<_, std::io::Error>(())
-        })
-        .await??;
-        drop(tx);
-        drop(listener);
+            drop(tx);
+            drop(listener);
+            while readers.join_next().await.is_some() {}
+        });
         tokio::fs::create_dir_all(&self.folder).await?;
         let mut staged = vec![];
         let mut done = 0;
@@ -356,6 +376,13 @@ fn only_a_sha256_is_compared() {
 
 #[tokio::test]
 async fn loopback() -> Result<()> {
+    transfer_on(8).await
+}
+#[tokio::test]
+async fn single_lane_phone() -> Result<()> {
+    transfer_on(1).await
+}
+async fn transfer_on(lanes: u32) -> Result<()> {
     let ip = Ipv4Addr::LOCALHOST;
     let socket = UdpSocket::bind((ip, 0)).await?;
     let addr = SocketAddrV4::new(ip, socket.local_addr()?.port());
@@ -377,7 +404,7 @@ async fn loopback() -> Result<()> {
     let (_, rx) = watch::channel(Some(true));
     let send = async {
         let m = Media::client(Link::connect(ip, addr).await?, [3; 32], 7).await?;
-        ensure(job.send(m, vec![src, empty]).await? == "sent", "not sent")
+        ensure(job.send_on(m, vec![src, empty], lanes).await? == "sent", "not sent")
     };
     let recv = async {
         let m = Media::server(Link::accept(socket, ip).await?, [3; 32], 7).await?;

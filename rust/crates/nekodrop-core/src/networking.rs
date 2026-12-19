@@ -30,13 +30,7 @@ pub const OVERLAY_KEYWORDS: &[&str] = &[
 ];
 
 /// Virtual switch adapters skipped when they carry no default gateway (internal / host-only).
-pub const VIRTUAL_KEYWORDS: &[&str] = &[
-    "Hyper-V",
-    "VMware",
-    "VirtualBox",
-    "WSL",
-    "Default Switch",
-];
+pub const VIRTUAL_KEYWORDS: &[&str] = &["Hyper-V", "VMware", "VirtualBox", "WSL", "Default Switch"];
 
 fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
@@ -215,9 +209,7 @@ pub fn rank_lan_candidates(candidates: &[LanCandidate]) -> Vec<RankedLanCandidat
         if !is_private_ipv4(c.ipv4) {
             continue;
         }
-        let gw_on_link = c
-            .gateway
-            .is_some_and(|gw| same_subnet(c.ipv4, c.mask, gw));
+        let gw_on_link = c.gateway.is_some_and(|gw| same_subnet(c.ipv4, c.mask, gw));
         let rank = if gw_on_link {
             0
         } else if own {
@@ -247,10 +239,7 @@ pub fn select_lan_candidate(
 ) -> Option<RankedLanCandidate> {
     let ranked = rank_lan_candidates(candidates);
     if let Some(peer) = peer_ip.and_then(|s| s.trim().parse::<Ipv4Addr>().ok()) {
-        if let Some(matched) = ranked
-            .iter()
-            .find(|c| same_subnet(c.addr, c.mask, peer))
-        {
+        if let Some(matched) = ranked.iter().find(|c| same_subnet(c.addr, c.mask, peer)) {
             return Some(matched.clone());
         }
     }
@@ -258,10 +247,7 @@ pub fn select_lan_candidate(
 }
 
 /// Picks the best LAN IPv4 address from `candidates`, matching `LanAddress.Choose`.
-pub fn select_lan_address(
-    candidates: &[LanCandidate],
-    peer_ip: Option<&str>,
-) -> Option<Ipv4Addr> {
+pub fn select_lan_address(candidates: &[LanCandidate], peer_ip: Option<&str>) -> Option<Ipv4Addr> {
     select_lan_candidate(candidates, peer_ip).map(|c| c.addr)
 }
 
@@ -280,6 +266,17 @@ impl LanAddress {
     /// Enumerates live, non-loopback, non-tunnel, non-PPP Windows adapters that are `Up`.
     #[cfg(windows)]
     pub fn live_candidates() -> Vec<LanCandidate> {
+        Self::enumerate_ipv4(None)
+    }
+
+    /// Match the service's station TAP, never the unrelated default route.
+    #[cfg(windows)]
+    pub fn station(tap_id: Option<&str>) -> Option<LanCandidate> {
+        Self::enumerate_ipv4(Some(tap_id)).into_iter().next()
+    }
+
+    #[cfg(windows)]
+    fn enumerate_ipv4(station: Option<Option<&str>>) -> Vec<LanCandidate> {
         use std::ffi::OsString;
         use std::os::windows::ffi::OsStringExt;
         use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
@@ -346,6 +343,23 @@ impl LanAddress {
                     )
                 {
                     let interface_name = wide_to_string(a.FriendlyName);
+                    if let Some(id) = station {
+                        let matches = match id {
+                            Some(id) if !a.AdapterName.is_null() && !id.is_empty() => {
+                                let actual = std::ffi::CStr::from_ptr(a.AdapterName.cast())
+                                    .to_string_lossy();
+                                actual
+                                    .trim_matches(['{', '}'])
+                                    .eq_ignore_ascii_case(id.trim_matches(['{', '}']))
+                            }
+                            None => interface_name.eq_ignore_ascii_case("nekodrop"),
+                            _ => false,
+                        };
+                        if !matches {
+                            cur = a.Next;
+                            continue;
+                        }
+                    }
                     let description = wide_to_string(a.Description);
 
                     let mut gateway = None;
@@ -594,7 +608,12 @@ mod tests {
                 Some("10.0.0.1"),
                 "10.8.0.2/24",
             ),
-            cand("nekodrop", "TAP-Windows Adapter V9", None, "192.168.0.50/24"),
+            cand(
+                "nekodrop",
+                "TAP-Windows Adapter V9",
+                None,
+                "192.168.0.50/24",
+            ),
         ];
         let ranked = rank_lan_candidates(&own_no_gw);
         assert_eq!(ranked[0].interface_name, "nekodrop");
@@ -611,12 +630,7 @@ mod tests {
                 Some("192.168.1.1"),
                 "192.168.1.10/24",
             ),
-            cand(
-                "Wi-Fi",
-                "Intel(R) Wi-Fi 6 AX201",
-                None,
-                "10.42.0.7/24",
-            ),
+            cand("Wi-Fi", "Intel(R) Wi-Fi 6 AX201", None, "10.42.0.7/24"),
         ];
         assert_eq!(
             choose(&hotspot, Some("10.42.0.1")).as_deref(),

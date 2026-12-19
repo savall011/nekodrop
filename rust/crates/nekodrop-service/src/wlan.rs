@@ -426,8 +426,8 @@ pub fn saved_profiles(id: Uuid) -> Vec<SavedProfile> {
         .filter(|p| seen.insert(p.ssid.clone()))
         .collect()
 }
-fn query(id: Uuid, op: u32) -> Option<Vec<u8>> {
-    let h = open().ok()?;
+fn query(id: Uuid, op: u32) -> Result<Vec<u8>, u32> {
+    let h = open()?;
     let mut p = Mem(null_mut());
     let mut len = 0;
     unsafe {
@@ -439,20 +439,26 @@ fn query(id: Uuid, op: u32) -> Option<Vec<u8>> {
             &mut len,
             &mut p.0,
             &mut 0,
-        ))
-        .ok()?;
+        ))?;
         if p.0.is_null() {
-            return None;
+            return Ok(Vec::new());
         }
-        Some(std::slice::from_raw_parts(p.0, len as usize).to_vec())
+        Ok(std::slice::from_raw_parts(p.0, len as usize).to_vec())
     }
 }
 pub fn current(read_key: bool, id: Option<Uuid>) -> Option<WlanNetwork> {
-    interfaces()
+    current_with_access(read_key, id).0
+}
+
+pub fn current_with_access(read_key: bool, id: Option<Uuid>) -> (Option<WlanNetwork>, bool) {
+    let mut denied = false;
+    let network = interfaces()
         .into_iter()
         .filter(|(i, s)| *s == 1 && id.is_none_or(|v| v == *i))
         .find_map(|(i, _)| {
-            let b = query(i, 7)?;
+            let b = query(i, 7)
+                .inspect_err(|&code| denied |= code == 5)
+                .ok()?;
             if b.len() < 604 || word(&b) != 1 {
                 return None;
             }
@@ -467,6 +473,7 @@ pub fn current(read_key: bool, id: Option<Uuid>) -> Option<WlanNetwork> {
                     .collect::<Vec<_>>()
                     .join(":"),
                 channel: query(i, 8)
+                    .ok()
                     .filter(|b| b.len() >= 4)
                     .map_or(0, |b| word(&b) as i32),
                 security: match auth {
@@ -490,7 +497,8 @@ pub fn current(read_key: bool, id: Option<Uuid>) -> Option<WlanNetwork> {
                 }
             }
             Some(n)
-        })
+        });
+    (network, denied)
 }
 pub fn disconnect(id: Uuid) -> Result<(), u32> {
     let h = open()?;
@@ -565,7 +573,7 @@ pub struct PhyRadioState {
     hardware: Dot11RadioState,
 }
 fn phys(id: Uuid) -> Option<Vec<PhyRadioState>> {
-    let b = query(id, 4)?;
+    let b = query(id, 4).ok()?;
     let count = word(b.get(..4)?) as usize;
     if !(1..=64).contains(&count) {
         return None;

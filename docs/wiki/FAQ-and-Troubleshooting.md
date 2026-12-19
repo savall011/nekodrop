@@ -5,7 +5,7 @@
 先说最重要的两件事：
 
 - **出了任何严重问题、没网了**：开始菜单 → **nekodrop - restore Windows Wi-Fi**，网卡立刻还给 Windows（见 [卸载与恢复](Uninstall-and-Restore-Wi-Fi)）。
-- **想让开发者帮你看**：生成诊断报告并提 issue（见 [反馈问题](Diagnostics-and-Feedback)）。
+- **想让开发者帮你看**：点左下角 `ⓘ` 图标进入 **关于与更新 → 生成诊断报告**（或托盘右键 / 开始菜单入口）并提 issue（见 [反馈问题](Diagnostics-and-Feedback)）。`v3.3.6+` 的诊断工具已适配统一引擎中的 AirDrop 进程并会自动区分历史日志与本次启动记录（[#545](https://github.com/zheznanohana/nekodrop/issues/545)）。
 
 ---
 
@@ -19,7 +19,7 @@
 2. 在 iPhone 上把 AirDrop 关掉再打开（清掉缓存的旧记录）。
 3. iPhone 解锁、亮屏，停在分享面板上，放在电脑附近；关掉专注模式。
 4. **确认电脑蓝牙是开着的、能用**。AirDrop 先靠蓝牙打招呼，蓝牙不工作 iPhone 基本看不到电脑。雷达上如果出现「Windows 未能启动蓝牙广播…」，就是蓝牙的问题。
-5. 确认 nekodrop 的状态是「已就绪，可收发」，左上角 AirDrop 标志是彩色的。
+5. 确认 nekodrop 的状态是「已就绪，可收发」，且顶部收发状态下拉菜单不是「接收关闭」。
 6. **按需模式**下，电脑要先接管网卡 iPhone 才能看到它，会慢几秒；也可以在雷达上点「立即开始寻找」。
 
 ### 电脑能看到 iPhone，iPhone 却看不到电脑（但 iPhone 发给电脑是正常的）
@@ -32,6 +32,12 @@
 4. 解锁屏幕，关掉专注模式。
 
 如果所有手机都看不到这台电脑，可能是 Windows 防火墙里有一条拦截 nekodrop 的“阻止”规则。用最新版安装程序重新安装一次，会自动清掉（[#277](https://github.com/zheznanohana/nekodrop/issues/277)）。
+
+### iPadOS 26.4 / Apple N1 设备搜不到电脑，或传到一半电脑从分享列表消失
+
+- **MediaTek MT7921（RZ608）连不上 iPadOS 26.4 / Apple N1**：iPadOS 26.4（Apple N1 芯片）会丢弃普通 AWDL 数据帧。请升级到 `v3.3.5+`：MT7921 的 AWDL 数据帧已改为与苹果一致的 QoS Data 格式（单播 TID 0、组播 TID 6；MT7922 / MT7920 组播也同步改为 QoS）。
+- **传到一半卡住、随后手机看不到电脑**：iPhone / iPad 传输期间常有 2–9 秒没有被电脑收到的 Action 帧。`v3.3.5+` 将 `awdld` 对端保留时间从 2 秒延长到最后一次 Action 或 Data 帧之后的 **10 秒**，避免提前移除对端并触发地址轮换。
+- **iOS 18+ / 26+ 设备仍找不到电脑**：先升级到最新版（已含 Apple N1 单播黑洞自动恢复），再按上面一节重启苹果设备的 AWDL 网络栈。
 
 ### 电脑睡眠唤醒后，iPhone 找不到电脑
 
@@ -84,7 +90,7 @@ Mac 的 AirDrop 有时停在信道 6，而电脑跟着 iPhone 待在 149。把 *
 
 ### iPhone 发来的大文件很慢
 
-Intel 网卡在 v2.7.10 之前，接收大文件可能掉到几十 KB/s。升级后，一台 AX210 从 20 KB/s 恢复到 26.4 MB/s（[#328](https://github.com/zheznanohana/nekodrop/issues/328)）。BE200 / BE201 目前仍然较慢；BE201 收大文件请用按需模式。
+Intel 网卡在 v2.7.10 之前，接收大文件可能掉到几十 KB/s。升级后，一台 AX210 从 20 KB/s 恢复到 26.4 MB/s（[#328](https://github.com/zheznanohana/nekodrop/issues/328)）。Intel BE200 发送已在 `v3.3.0` 大幅提速（实测可达约 32 MB/s，[#528](https://github.com/zheznanohana/nekodrop/pull/528)）；BE201 接收大文件仍建议使用按需模式。
 
 ### 同时模式下上网比原来慢
 
@@ -162,9 +168,26 @@ v2.7.11 修复了这个问题（[#334](https://github.com/zheznanohana/nekodrop/
 
 ## 四、安装与启动
 
+### 为什么 `v3.3+` 首次安装需要联网？
+
+从 `v3.3.0` 起，客户端重写为原生 **Rust + GPUI**（零 .NET、零 WebView2），安装包从约 78 MB 缩减到 **19 MB**（[#501](https://github.com/zheznanohana/nekodrop/pull/501)）：多数传输引擎合并进单一程序，也不再把所有网卡的 Wi-Fi 固件全部塞进安装包。首次安装时会先检查本机缓存，仅按需下载你的网卡对应的那份固件，并在安装前严格校验 **SHA-256**。
+
+### 安装时 Windows SmartScreen 弹出「已保护你的电脑」正常吗？
+
+正常。安装包由 SignPath Foundation 签名，但目前仍在使用**测试证书**，因此 Windows SmartScreen 仍会弹出提示。点 **更多信息 → 仍要运行** 即可。所有发行程序均直接由开源仓库构建。
+
 ### 安装程序在“网卡”这一步报错
 
-说明这台电脑没有 nekodrop 支持的无线网卡。安装程序会列出它找到的网卡和原因。查看 [支持的网卡](Supported-Cards)。有线网卡、USB 网卡都不行（[#144](https://github.com/zheznanohana/nekodrop/issues/144)）。
+说明这台电脑没有 nekodrop 支持 AirDrop 的无线网卡。安装程序会列出它找到的网卡和原因，详见 [支持的网卡](Supported-Cards)。有线网卡无法用于 AirDrop；部分 USB 无线网卡（如 RTL8832CU、实验性 RTL8821CU）现已支持，见下方说明（[#144](https://github.com/zheznanohana/nekodrop/issues/144)）。
+
+### 只有老款 Intel AC 3165 网卡，还能安装吗？
+
+从 `v3.3.5` 起可以（[#494](https://github.com/zheznanohana/nekodrop/issues/494)）。仅有 Intel AC 3165 的电脑可以安装 nekodrop 的**局域网共享功能**（小米互传、OPPO 互传、Quick Share、华为分享、LocalSend），继续使用 Windows 自带 Wi-Fi 驱动，不会接管网卡，也不启用 AirDrop。
+
+### USB 无线网卡（RTL8832CU / RTL8821CU）有什么要注意的？
+
+- **Realtek RTL8832CU（Gold，`v3.3.0+`）**：部分型号重新插拔后会变回虚拟「驱动光盘」模式（USB ID `0BDA:1A2B`）。`v3.3.0+` 会自动把它切回正常无线网卡模式，无需手动操作（[#531](https://github.com/zheznanohana/nekodrop/pull/531)）。
+- **Realtek RTL8821CU（实验性，`v3.3.5+`，`0BDA:C820`）**：使用前**必须先在设备管理器中禁用它内置的 `MI_00` 蓝牙功能**（否则 radio 会卡在 `polling FW boot`）；另外，PC → iPhone 的设备发现与按需唤醒需要**另配一块支持 BLE 外设角色的外部蓝牙适配器**。
 
 ### 安装程序说系统版本太低
 
@@ -176,13 +199,13 @@ v2.7.11 修复了这个问题（[#334](https://github.com/zheznanohana/nekodrop/
 
 ### 更新下载很慢
 
-在 **设置 → 关于与更新 → 更新下载源** 里改用镜像源，见 [更新与发布通道](Release-Channels)。
+点左下角 `ⓘ` 图标打开 **关于与更新 → 更新设置 → 更新下载源** 改用镜像源，见 [更新与发布通道](Release-Channels)。
 
 ### MT7921 / MT7922 突然从电脑里消失，重启也没用
 
 v3.1.1 起，nekodrop 在把 MT7921 / MT7922 归还给 Windows 前会先重置网卡，修复了休眠唤醒后出现代码 10 的问题（[#474](https://github.com/zheznanohana/nekodrop/issues/474)），请先升级。如果网卡仍然卡在异常状态，普通重启不会给它断电，请**关机，拔掉电源（台式机关掉电源开关），等一分钟再开机**（[#338](https://github.com/zheznanohana/nekodrop/issues/338)）。
 
-### 日志里有 `WinError 10013`，收不到文件
+### 日志里有 `WinError 10013` / `os error 10013`，收不到文件
 
 Windows 把 AirDrop 接收要用的端口保留了，常见于开了 Hyper-V、WSL2 或 Docker 的电脑。nekodrop 会依次尝试 8771–8779、18771–18779、28771–28779 共 27 个端口，**只有全部被保留时才会真的收不到**。查看被保留的范围：
 
@@ -198,7 +221,7 @@ netsh int ipv6 show excludedportrange protocol=tcp
 
 ### 显示「AirDrop 出错」或 radio 起不来
 
-1. 先生成一份 [诊断报告](Diagnostics-and-Feedback)，报告里有最近一次 radio 启动的逐步检查（驱动绑定 → 固件 → 初始化 → 就绪）。
+1. 先点左下角 `ⓘ` 图标进入 **关于与更新 → 生成诊断报告**（或需要完整运行日志时另点 **抓取日志**），报告里有最近一次 radio 启动的逐步检查（驱动绑定 → 固件 → 初始化 → 就绪），详见 [反馈问题](Diagnostics-and-Feedback)。
 2. 想先恢复上网：开始菜单 → **nekodrop - restore Windows Wi-Fi**。
 3. 带上报告提 issue。
 
@@ -213,6 +236,14 @@ netsh int ipv6 show excludedportrange protocol=tcp
 ---
 
 ## 五、界面与拖放
+
+### 升级到 `v3.3.4` 后，旧版 `.nekotheme` 的 XAML 样式失效了？
+
+`v3.3.4` 稳定版将客户端从 C# WPF 切换为原生 **Rust + GPUI**。GPUI 会继续复用现有 `.nekotheme`（v1 / v2 / v3）中的**配色、Fluent 材质与圆角**，但不再执行旧版 WPF 的 `styles.xaml`（详见 [插件、商店与主题](Plugins-Store-and-Themes)）。如果你必须使用依赖 XAML 的旧主题，GitHub Releases 上仍保留 `v3.2.0`（WPF）作为旧版回退。
+
+### 在使用自定义 Windows 系统字体的电脑上，悬停控件或界面闪退？
+
+已在 `v3.3.6+` 修复（[#542](https://github.com/zheznanohana/nekodrop/issues/542)）。客户端现在会在渲染提示前校验 Windows 字体并在无法识别时通过 DirectWrite 自动回退；同时在 **设置 → 常规** 新增了**界面字体**选择，默认跟随 Windows，也可以手动指定其他字体。
 
 ### 从资源管理器把文件拖到 nekodrop 上没反应（光标是「禁止」）
 

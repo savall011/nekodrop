@@ -197,6 +197,7 @@ public sealed partial class App
                                QuickShareEngine.IsPeer(id) ? QuickShareEngine.Protocol : HuaweiShareEngine.IsPeer(id) ? HuaweiShareEngine.Protocol : "airdrop");
                 var address = (string?)o["address"] ?? (protocol == "airdrop" ? id : "");
                 if (d is null) Model.Devices.Add(d = new Device { Id = id });
+                d.AirDropTargetId = protocol == "airdrop" ? (string?)o["targetId"] : null;
                 if (!string.IsNullOrEmpty(address)) d.Address = address;
                 d.Name = (string?)o["name"] ?? L.T("dev.apple");
                 d.Model = (string?)o["model"] ?? "";
@@ -218,6 +219,11 @@ public sealed partial class App
                  * Mark it stale and let SweepStale decide: a browse that is running drops it
                  * after a few seconds unless a "peer" event brought it back, and a browse
                  * that stopped keeps the entry for the next time the panel opens. */
+                if ((bool?)o["superseded"] == true && !gone.Busy && gone.Ask is null)
+                {
+                    Model.Devices.Remove(gone);
+                    break;
+                }
                 gone.MarkStale();
                 if (!gone.Busy && gone.Ask is null) gone.Status = L.T("dev.staleWaiting");
                 break;

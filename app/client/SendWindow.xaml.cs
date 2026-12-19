@@ -216,7 +216,7 @@ public partial class SendWindow : Window
         }
         if (_defaultAuto.Disabled.Count > 0)
         {
-            var reasons = string.Join("；", _defaultAuto.Disabled.Select(t => DefaultDevices.ProtocolBlockedReason(t, A.Settings)));
+            var reasons = string.Join("；", _defaultAuto.Disabled.Select(t => _defaultAuto.BlockedReason(t, A.Settings)));
             DefaultAutoBanner.SetResourceReference(Border.BackgroundProperty, "WarnBg");
             DefaultAutoBanner.SetResourceReference(Border.BorderBrushProperty, "BorderStrong");
             DefaultAutoIcon.Text = "\uE7BA";

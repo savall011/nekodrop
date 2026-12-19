@@ -137,6 +137,7 @@ pub struct Extractor {
 type AppleDoubleDates = (Option<f64>, Option<f64>, Option<f64>);
 
 struct State {
+    write_capacity:usize,
     dest: PathBuf,
     limit: u64,
     output: u64,
@@ -168,6 +169,7 @@ impl Extractor {
             dest: dest.to_path_buf(),
             format,
             state: State {
+                write_capacity:nekodrop_transfer::tuning::size("airdrop","diskWrite"),
                 dest: dest.to_path_buf(),
                 limit: byte_limit,
                 output: 0,
@@ -185,7 +187,12 @@ impl Extractor {
         }
     }
 
-    /// Bytes of the archive decoded so far, for progress.
+    /// File contents only. Skipped metadata and archive records are not payload.
+    pub fn payload_bytes(&self) -> u64 {
+        self.state.output
+    }
+
+    /// Bytes of the archive decoded so far, including framing.
     pub fn decoded(&self) -> u64 {
         match &self.format {
             Format::Cpio(decoder, _) => decoder.decoded,
@@ -322,7 +329,7 @@ impl cpio::Sink for State {
         let index = self.written.len();
         self.written.push(Stored { name, live_photo: live, mtime: None, ctime: None, atime: None });
         self.current = Current::File {
-            out: BufWriter::with_capacity(1 << 20, file),
+            out: BufWriter::with_capacity(self.write_capacity, file),
             path,
             key: (parent, leaf),
             index,
@@ -409,11 +416,8 @@ mod tests {
     use crate::{cpio::Writer, dvzip::Encoder};
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/test-tmp")
-            .join(format!("nd-extract-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::env::temp_dir().join(format!("nd-extract-{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
         dir
     }
 
@@ -428,7 +432,10 @@ mod tests {
             x.feed(p).unwrap();
         }
         assert!(x.complete());
+        let payload = x.payload_bytes();
+        assert!(x.decoded() > payload);
         let stored = x.finish().unwrap();
+        assert_eq!(payload, stored.iter().map(|s| std::fs::metadata(dir.join(&s.name)).unwrap().len()).sum::<u64>());
         let names: Vec<_> = stored.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["empty", "中文 é.txt", "link", "a.txt", "b.txt"]);
         assert_eq!(stored[3].mtime, Some(1_735_787_045.0));
@@ -449,11 +456,7 @@ mod tests {
 
     #[test]
     fn stores_and_pairs() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/test-tmp")
-            .join(format!("nd-extract-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch("cpio");
         let mut w = Writer::new();
         let mut a = Vec::new();
         w.member(&mut a, ".", cpio::DIRECTORY_MODE, 0, 0).unwrap();
@@ -475,6 +478,8 @@ mod tests {
             x.feed(p).unwrap();
         }
         assert!(x.complete());
+        assert_eq!(x.payload_bytes(), 6);
+        assert!(x.decoded() > x.payload_bytes());
         let stored = x.finish().unwrap();
         let names: Vec<_> = stored.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["IMG_1.HEIC", "IMG_1.MOV", "evil.txt"]);

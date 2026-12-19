@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Paths shared with the desktop client and atomic per-user JSON storage.
-use crate::settings::Settings;
+use crate::media_and_folders::ReceiveFolders;
+use crate::settings::{Settings, KNOWN_SETTINGS_KEYS};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::{
@@ -64,9 +65,9 @@ pub struct SettingsRepository(pub PathBuf);
 
 impl SettingsRepository {
     // Keep C#-only and future fields intact. Never overwrite an unreadable document.
-    pub(crate) fn document(&self) -> io::Result<Map<String, Value>> {
+    pub fn document(&self) -> io::Result<Map<String, Value>> {
         match fs::read(&self.0) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Ok(bytes) => Ok(serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
             Err(e) => Err(e),
         }
@@ -75,7 +76,18 @@ impl SettingsRepository {
     fn decode(doc: &Map<String, Value>) -> io::Result<Settings> {
         let mut settings: Settings = serde_json::from_value(Value::Object(doc.clone()))?;
         if let Some(folder) = doc.get("CustomSaveFolder").and_then(Value::as_str) {
+            settings.custom_save_folder = Some(folder.to_owned());
             settings.save_folder = folder.to_owned();
+        } else if let Some(folder) = doc.get("SaveFolder").and_then(Value::as_str) {
+            let trimmed = folder.trim();
+            if !trimmed.is_empty()
+                && !trimmed.eq_ignore_ascii_case(
+                    &ReceiveFolders::legacy_default().to_string_lossy(),
+                )
+            {
+                settings.custom_save_folder = Some(folder.to_owned());
+                settings.save_folder = folder.to_owned();
+            }
         }
         settings.apply_legacy_rules();
         Ok(settings)
@@ -85,9 +97,8 @@ impl SettingsRepository {
         Self::decode(&self.document()?)
     }
 
-    // WPF owns additional preferences (theme, shortcuts, etc.). Preserve unknown
-    // keys, but clear legacy and optional keys that it omits when resetting them.
-    pub(crate) fn save_desktop(&self, value: &Value) -> io::Result<Settings> {
+    // Preserve unknown keys, but clear legacy and optional keys omitted on reset.
+    pub fn save_desktop(&self, value: &Value) -> io::Result<Settings> {
         let fields = value
             .as_object()
             .filter(|v| v.contains_key("DeviceName"))
@@ -95,7 +106,7 @@ impl SettingsRepository {
                 io::Error::new(io::ErrorKind::InvalidInput, "expected desktop settings")
             })?;
         let mut doc = self.document()?;
-        for key in ["SaveFolder", "CustomSaveFolder", "PluginSettings"] {
+        for key in ["SaveFolder", "CustomSaveFolder", "PluginSettings", "DeviceNameFromPc"] {
             doc.remove(key);
         }
         doc.extend(fields.clone());
@@ -108,22 +119,33 @@ impl SettingsRepository {
         self.update_and_load(patch).map(|_| ())
     }
 
-    pub(crate) fn update_and_load(&self, patch: &Value) -> io::Result<Settings> {
+    pub fn update_and_load(&self, patch: &Value) -> io::Result<Settings> {
         let invalid = |msg| io::Error::new(io::ErrorKind::InvalidInput, msg);
         let fields = patch
             .as_object()
             .ok_or_else(|| invalid("expected settings object"))?;
-        let known = serde_json::to_value(Settings::default())?;
         let mut doc = self.document()?;
         for (key, value) in fields {
-            if known.get(key).is_none() {
+            if !KNOWN_SETTINGS_KEYS.contains(&key.as_str()) {
                 return Err(invalid("unknown setting"));
             }
-            doc.insert(key.clone(), value.clone());
+            if value.is_null() && matches!(key.as_str(), "DeviceNameFromPc" | "PluginSettings") {
+                doc.remove(key);
+            } else {
+                doc.insert(key.clone(), value.clone());
+            }
         }
-        if let Some(folder) = fields.get("SaveFolder") {
+
+        // Clearing either SaveFolder or CustomSaveFolder to null removes both keys.
+        let cleared_custom = fields.get("CustomSaveFolder").is_some_and(Value::is_null);
+        let cleared_legacy = fields.get("SaveFolder").is_some_and(Value::is_null);
+        if cleared_custom || cleared_legacy {
+            doc.remove("SaveFolder");
+            doc.remove("CustomSaveFolder");
+        } else if let Some(folder) = fields.get("SaveFolder") {
             doc.insert("CustomSaveFolder".into(), folder.clone());
         }
+
         // An explicit mode takes precedence over the legacy Ask flag.
         if let Some(mode) = fields.get("AutoAcceptMode") {
             if !matches!(mode.as_str(), Some("off" | "contacts" | "everyone")) {
@@ -139,5 +161,107 @@ impl SettingsRepository {
         let settings = Self::decode(&doc)?;
         save_json(&self.0, &doc)?;
         Ok(settings)
+    }
+}
+
+#[cfg(test)]
+mod upgrade_parity {
+    use super::*;
+    #[test]
+    fn every_wpf_property_roundtrips_across_an_unrelated_edit() {
+        let source = include_str!("../../../../app/NekoDrop.Core/Settings/Settings.cs");
+        let mut doc = Map::new();
+        for line in source.lines().take_while(|l| !l.contains("static string Folder")) {
+            let Some(decl) = line.trim().strip_prefix("public ")
+                .and_then(|l| l.split_once(" { get; set; }").map(|(decl, _)| decl)) else { continue };
+            let (ty, name) = decl.rsplit_once(' ').unwrap();
+            assert!(KNOWN_SETTINGS_KEYS.contains(&name), "Missing WPF setting {name}");
+            let value = match (name, ty) {
+                ("Ask", _) => json!(true),
+                ("AutoAcceptMode" | "Receive", _) => json!("contacts"),
+                ("DeviceNameFromPc", _) => json!("PC-OLD"),
+                ("RelayRules", _) => json!([{"From":"airdrop\none\nPhone","To":"localsend\ntwo\nPC"}]),
+                ("PluginSettings", _) => json!({"sample":{"token":"fixture"}}),
+                (_, "string" | "string?") => json!(format!("旧-{name}")),
+                (_, "List<string>") => json!([format!("item-{name}")]),
+                (_, "double") => json!(152.75),
+                (_, "bool") => json!(!serde_json::to_value(Settings::default()).unwrap()[name].as_bool().unwrap()),
+                _ => panic!("Unhandled {decl}"),
+            };
+            doc.insert(name.into(), value);
+        }
+        assert!(doc.len() >= 55);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, format!("\u{feff}{}", Value::Object(doc.clone()))).unwrap();
+        let repo = SettingsRepository(path.clone());
+        let check = |settings: Settings, expected: &Map<String, Value>| {
+            let actual = serde_json::to_value(settings).unwrap();
+            for (k,v) in expected {
+                assert_eq!(&actual[k],v,"WPF field {k}");
+            }
+        };
+        check(repo.load().unwrap(), &doc);
+        repo.update(&json!({"WarmStandby":true})).unwrap();
+        check(SettingsRepository(path).load().unwrap(), &doc);
+        println!("WPF fields ({}): {}", doc.len(), doc.keys().cloned().collect::<Vec<_>>().join(", "));
+    }
+    use crate::{appleid::AppleIdentity,history::TransferHistory,plugin_host::PluginHost,
+        modules::{ModuleSettingsStore,load_enabled_modules},platform_hooks::NoopDpapiCipher};
+    use serde_json::json;
+    #[test]
+    fn legacy_profile_survives_settings_save_and_restart(){
+        let temp=tempfile::tempdir().unwrap();
+        let data=temp.path().join("用户数据");
+        let app=temp.path().join("Program Files/nekodrop");
+        let paths=AppPaths::new(&data,&app);
+        let id="org.nekodrop.sample.folder-drop";
+        let plugin=paths.plugins.join(id);
+        fs::create_dir_all(&plugin).unwrap();
+        let identity=data.join("appleid/identity");
+        fs::create_dir_all(&identity).unwrap();
+        for name in ["certificate.der","key.pk8.der","validation_record.cms"]{
+            fs::write(identity.join(name),b"fixture-not-a-real-identity").unwrap();
+        }
+        fs::write(identity.join("account.txt"),"qa@example.invalid").unwrap();
+        let bom=|text:&str|format!("\u{feff}{text}");
+        fs::write(plugin.join("plugin.json"),bom(include_str!("../../../../docs/plugins/folder-drop/plugin.json"))).unwrap();
+        fs::write(app.join("modules.json"),bom(r#"{"modules":["grid","localsend"]}"#)).unwrap();
+        fs::write(&paths.history,bom(r#"[{"Peer":"历史设备","Name":"测试文件","Bytes":42}]"#)).unwrap();
+        let before=json!({"DeviceName":"旧设备","AppleIdOn":true,"Receive":"contacts","DeviceView":"grid",
+            "SaveFolder":"E:\\收件箱","PluginsOff":[id],"LegacyUnknown":{"v":7},
+            "PluginSettings":{(id):{"old":"原值","existing":"obsolete"}}});
+        fs::write(&paths.settings,bom(&before.to_string())).unwrap();
+        let store=ModuleSettingsStore::new(data.join("module-settings"));
+        fs::create_dir_all(store.folder()).unwrap();
+        let path=store.folder().join(format!("{id}.json"));
+        fs::write(&path,bom(r#"{"existing":"new","token":"dpapi:untouched"}"#)).unwrap();
+        let cipher=NoopDpapiCipher;
+        let repo=SettingsRepository(paths.settings.clone());
+        let mut settings=repo.load().unwrap();
+        assert_eq!(settings.device_name,"旧设备");
+        assert!(store.migrate_from_settings(&mut settings,&cipher));
+        repo.update(&json!({"PluginSettings":null,"DeviceNameFromPc":null,"DeviceName":"新设备"})).unwrap();
+        let after=SettingsRepository(paths.settings.clone()).load().unwrap();
+        assert_eq!(after.device_name,"新设备");
+        assert!(after.apple_id_on && after.receive=="contacts");
+        assert_eq!(after.device_view,"grid");
+        assert_eq!(after.save_folder,"E:\\收件箱");
+        assert_eq!(after.plugins_off,[id]);
+        assert_eq!(repo.document().unwrap()["LegacyUnknown"]["v"],7);
+        assert_eq!(TransferHistory::load(&paths.history)[0].peer,"历史设备");
+        assert_eq!(PluginHost::load(&paths.plugins).engines.len(),1);
+        assert_eq!(load_enabled_modules(&app.join("modules.json")).installed_views(),["grid"]);
+        assert_eq!(store.load(id,&cipher)["old"],"原值");
+        assert_eq!(store.load(id,&cipher)["existing"],"new");
+        assert!(fs::read_to_string(&path).unwrap().contains("dpapi:untouched"));
+        assert!(AppleIdentity::present(&data.join("appleid")));
+        assert_eq!(AppleIdentity::account(&data.join("appleid")),"qa@example.invalid");
+        fs::write(&path,b"{broken").unwrap();
+        assert!(store.save(id,"key","value",false,&cipher).is_err());
+        assert_eq!(fs::read(&path).unwrap(),b"{broken");
+        let mut old:Settings=serde_json::from_value(before).unwrap();
+        assert!(!store.migrate_from_settings(&mut old,&cipher));
+        assert!(old.plugin_settings.is_some());
     }
 }

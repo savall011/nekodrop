@@ -18,6 +18,15 @@ if (-not (Test-Path (Join-Path $devourerSrc 'CMakeLists.txt'))) {
   throw "devourer sources missing at $devourerSrc`: run scripts\fetch-deps.ps1 first."
 }
 
+# The RTL8852AE firmware, compiled into the radio as devourer's own images are:
+# the file fetch-deps.ps1 pinned becomes a C array (scripts/firmware-to-c.py).
+$rtl8852aFw = Join-Path $repo 'third_party\linux-firmware-rtw8852a\rtw8852a_fw.bin'
+if (-not (Test-Path $rtl8852aFw)) { throw "RTL8852AE firmware missing at $rtl8852aFw`: run scripts\fetch-deps.ps1 first." }
+& python -I "$PSScriptRoot\firmware-to-c.py" $rtl8852aFw (Join-Path $devourerSrc 'hal\hal8852a_fw.c') `
+  (Join-Path $devourerSrc 'hal\hal8852a_fw.h') array_8852a_fw HAL8852A_FW_H `
+  'RTL8852AE (8852A die) WLAN firmware: linux-firmware rtw89/rtw8852a_fw.bin, redistributed under LICENCE.rtlwifi_firmware.txt (scripts/fetch-deps.ps1 pins the file).'
+if ($LASTEXITCODE -ne 0) { throw 'RTL8852AE firmware conversion failed' }
+
 # nekodrop's change to the radio: it reports the phone's 5 GHz AWDL channel (#32).
 & python -I "$PSScriptRoot\patch-radio-rtl.py" $winawdl
 if ($LASTEXITCODE -ne 0) { throw 'RTL radio patch failed' }
@@ -27,9 +36,26 @@ if ($LASTEXITCODE -ne 0) { throw 'RTL radio patch failed' }
 if ($LASTEXITCODE -ne 0) { throw 'RTL USB radio patch failed' }
 
 # RTL8822CE (10EC:C822): the die's own bring-up on the same 88xx ring plane (#437).
-# Runs last: it edits files the two patches above also touch.
+# Runs after them: it edits files the two patches above also touch.
 & python -I "$PSScriptRoot\patch-radio-c822.py" $winawdl
 if ($LASTEXITCODE -ne 0) { throw 'RTL8822CE patch failed' }
+
+# Windows 10 has no AllocateUserPhysicalPages2 (#497). After the patch above,
+# which finds its places by line number.
+& python -I "$PSScriptRoot\patch-radio-win10.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL Windows 10 patch failed' }
+
+# RTL8821CU (0BDA:C820): Jaguar2 C8821C over USB, plus the 8821CU bring-up fixes
+# this project's DropBridge work found in devourer (DLFW poll budget, power tracking).
+& python -I "$PSScriptRoot\patch-radio-8821cu.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8821CU patch failed' }
+
+# RTL8852AE (10EC:8852): the 8852A die is dispatched on the 8852B ring plane and brought
+# up by its own code as far as its firmware (scripts/radio-8852a); the MAC and PHY
+# initialisation after the firmware is not ported yet, so the radio reports how far it
+# got and stops. Runs last: it edits files the patches above also touch.
+& python -I "$PSScriptRoot\patch-radio-8852a.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8852AE patch failed' }
 
 $vcpkgCandidates = New-Object System.Collections.Generic.List[string]
 foreach ($c in $env:VCPKG_ROOT, $env:VCPKG_INSTALLATION_ROOT, 'C:\vcpkg') {

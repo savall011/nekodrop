@@ -91,6 +91,7 @@ static class SendRules
     {
         "not_a_file" => L.T("send.unsupportedType"),
         "not_a_link" => L.T("send.unsupportedType"),
+        "receiver_changed" or "gone" => L.T("send.reselect"),
         "same_name" => L.T("send.sameNameShort"),
         "unreadable" => L.T("send.unreadableShort"),
         "mta_v1_receive_only" => L.T("dev.mtaV1"),
@@ -110,6 +111,7 @@ static class SendRules
     public static string FailureDetail(string reason, IEnumerable<string> paths)
     {
         if (OppoShareFailure(reason) is { } text) return text;
+        if (reason is "receiver_changed" or "gone") return L.T("send.reselect");
         if (reason == "mta_v1_receive_only") return L.T("mta.err.v1");
         var problem = FromEngine(reason, paths);
         return problem is null ? L.F("send.genericFailure", reason) : problem.Lead + "\n" + problem.Body;

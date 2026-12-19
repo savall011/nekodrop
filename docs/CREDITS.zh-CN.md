@@ -14,7 +14,7 @@
 - [@YiHoooong](https://github.com/YiHoooong)：MediaTek MT7922/MT7921 用户态无线电驱动（`mtkradio`，[#40](../../../pull/40)），修复 MT7922 切道超时与 RX 过滤恢复并加入 HE80 2SS LWTBL（[#65](../../../pull/65)），并分享 `owly` 的 HE80 + MTU 1500 高吞吐实测经验。
 - [@Yanlyn](https://github.com/Yanlyn)：补充 Windows + AX201 连接 eduroam PEAP 校园网文档（[#58](../../../pull/58)），以及社区 MT7927 驱动适配研究（[#57](../../../issues/57)）。
 - [@lincoo2019](https://github.com/lincoo2019)：Intel AX203（Arrow Lake，`8086:7740`）真机适配、双向 AirDrop 与并发传输支持（[#83](../../../pull/83)、[#95](../../../pull/95)）。
-- [@Futaoj](https://github.com/Futaoj)：一系列稳定性与性能修复：MediaTek 同时连 Wi-Fi 时并发发送的 Block Ack 与 QoS 单播拆分（[#139](../../../pull/139)）、MT7902 在 4 GiB 以下扫描 DMA 内存（[#138](../../../pull/138)）、服务生命周期竞态（[#114](../../../pull/114)）、radio DMA 关闭顺序（[#113](../../../pull/113)）、静默安装后的启动顺序（[#112](../../../pull/112)）、AWDL A-MSDU 接收边界检查（[#111](../../../pull/111)）、mDNS QU 单播跳数（[#110](../../../pull/110)）、MediaTek ROM 补丁区（[#106](../../../pull/106)）、上传完成提速到 40 ms（[#105](../../../pull/105)）、slicing-by-8 CRC-32（[#104](../../../pull/104)）、MT7925 开关 AirDrop 保持 Wi-Fi 在线（[#163](../../../pull/163)）、可选一键 Clash TUN 出站网卡联动（[#196](../../../pull/196)），以及安卓互传与华为分享的多处修复（[#200](../../../pull/200)、[#201](../../../pull/201)、[#219](../../../pull/219)、[#228](../../../pull/228)）。
+- [@Futaoj](https://github.com/Futaoj)：一系列稳定性与性能修复：MediaTek 同时连 Wi-Fi 时并发发送的 Block Ack 与 QoS 单播拆分（[#139](../../../pull/139)）、MT7902 在 4 GiB 以下扫描 DMA 内存（[#138](../../../pull/138)）、服务生命周期竞态（[#114](../../../pull/114)）、radio DMA 关闭顺序（[#113](../../../pull/113)）、静默安装后的启动顺序（[#112](../../../pull/112)）、AWDL A-MSDU 接收边界检查（[#111](../../../pull/111)）、mDNS QU 单播跳数（[#110](../../../pull/110)）、MediaTek ROM 补丁区（[#106](../../../pull/106)）、上传完成提速到 40 ms（[#105](../../../pull/105)）、slicing-by-8 CRC-32（[#104](../../../pull/104)）、MT7925 开关 AirDrop 保持 Wi-Fi 在线（[#163](../../../pull/163)）、可选一键 Clash TUN 出站网卡联动（[#196](../../../pull/196)），以及安卓互传与华为分享的多处修复（[#200](../../../pull/200)、[#201](../../../pull/201)、[#219](../../../pull/219)、[#228](../../../pull/228)）。另外完成了 Rust 重构的主体工作（[#460](../../../pull/460)、[#464](../../../pull/464)、[#465](../../../pull/465)、[#466](../../../pull/466)、[#470](../../../pull/470)、[#471](../../../pull/471)），并把多个引擎合并为一个程序、让固件按需下载（[#501](../../../pull/501)）。
 - [@Benson5650](https://github.com/Benson5650)：MediaTek MT7925 支持，纯用户态 5 GHz AirDrop 与同时连 Wi-Fi（[#123](../../../pull/123)、[#149](../../../pull/149)、[#210](../../../pull/210)）；降低空闲 CPU 占用（[#181](../../../pull/181)）；Quick Share 多网卡局域网与 BLE/RFCOMM 支持（[#226](../../../pull/226)），以及 AirDrop / LocalSend / Quick Share 原生网页链接发送（[#254](../../../pull/254)）。
 - [@FaithAluten](https://github.com/FaithAluten)：修复托盘溢出菜单在鼠标悬停时意外关闭（[#124](../../../pull/124)）。
 - [@CaoLiang114](https://github.com/CaoLiang114)：修复受限 `TEMP` 目录下的 BLE 信标运行（[#140](../../../pull/140)）、AWDL IPv6 接口初始化 1168 错误（[#164](../../../pull/164)），以及 MT7925 RX 丢弃标志与描述符归还（[#211](../../../pull/211)）。
@@ -28,9 +28,24 @@
 - [@mitang-tal](https://github.com/mitang-tal)：Realtek RTL8822CE（`10EC:C822`）实验性按需支持与真机测试日志（[#462](../../../pull/462)）。
 - [@Kaleidoscope-C](https://github.com/Kaleidoscope-C)：Intel Wi-Fi 7 BE211（`8086:E440`，Panther Lake）支持，并在 MLD 路径上实现 A-MPDU 发送，与 iPhone 16 Pro 实测持续 18 MB/s 以上（[#477](../../../pull/477)）。
 - [@Valtarean](https://github.com/Valtarean)：联发科 MT7920（`14C3:7920`）按需接管支持，与 iPhone 16 Pro 双向实测（[#490](../../../pull/490)）。
+- [@projecthorizon993](https://github.com/projecthorizon993)：联发科 MT7920 的 5 GHz 同时上网和发送提速（[#505](../../../pull/505)），以及 MT7922 `0B48:7922` 型号的识别（[#532](../../../pull/532)）。
+- [@luna-kaze](https://github.com/luna-kaze)：让固件协商 TX Block Ack，加快 AX210 同时上网时的上传（[#510](../../../pull/510)）。
+- [@charleszhang309](https://github.com/charleszhang309)：更安全的 HEIC 转换，限制链接预览图的下载大小（[#512](../../../pull/512)、[#514](../../../pull/514)），中继完整转发文本附件（[#513](../../../pull/513)）。
 - [@GUOLTAI](https://github.com/GUOLTAI)：Apple ID 登录 -22410 的完整排查，找出旧版 iTunes 残留的陈旧 ADI 才是根因（[#244](../../../issues/244)），并第一时间提醒大家不要执行恶意评论里的命令。
 - [@leod86](https://github.com/leod86)：Meteor Lake 平台 Intel AX211（`8086:7E40`，Ma + GF）实验性支持与真机双向验证（[#246](../../../pull/246)）。
 - [@jebhi](https://github.com/jebhi)：收到的 AirDrop 纯文本与 Apple 备忘录自动写入剪贴板（[#248](../../../pull/248)）。
+- [@imReker](https://github.com/imReker)：Realtek RTL8832CU（USB，`2357:0150`，C8852C die）按需接管支持——WinUSB 取卡/交还、USB 数据发送流水线化与聚合 auto 速率，与 iPhone 真机双向 AirDrop 验证（[#391](../../../pull/391)）；之后的稳定性改进让它升为 Gold（[#531](../../../pull/531)）。
+- [@RayrenSX](https://github.com/RayrenSX)：AirDrop 发送与重试始终核对选中的接收端，不会误发给同名设备（[#507](../../../pull/507)）。
+- [@konik-yt](https://github.com/konik-yt)：Intel BE200 聚合发送，实测发给 iPhone 从约 4 MB/s 提升到 32 MB/s（[#528](../../../pull/528)）。
+- [@mihomoQ](https://github.com/mihomoQ)：Intel 无线电的接收重排与热路径优化、DHCP 与断线重连修复、托盘加固，以及保留文件时间选项（[#328](../../../pull/328)、[#333](../../../pull/333)、[#355](../../../pull/355)、[#378](../../../pull/378)、[#379](../../../pull/379)、[#380](../../../pull/380)、[#381](../../../pull/381)、[#392](../../../pull/392)）。
+- [@eitelkeit0708](https://github.com/eitelkeit0708)：AirDrop 与 AWDL 的发现、预览图和原始照片兼容修复，以及 MediaTek 多设备与接收停滞恢复（[#434](../../../pull/434)、[#435](../../../pull/435)、[#436](../../../pull/436)、[#440](../../../pull/440)、[#444](../../../pull/444)、[#445](../../../pull/445)、[#446](../../../pull/446)）。
+- [@cute-aaa](https://github.com/cute-aaa)：小米互传支持，以及双向收发的稳定性修复和真机验证（[#297](../../../pull/297)、[#372](../../../pull/372)、[#402](../../../pull/402)）。
+- [@Anira-Dev](https://github.com/Anira-Dev)：Intel BE200 同时连 Wi-Fi 支持与跨信道提速（[#438](../../../pull/438)、[#439](../../../pull/439)）。
+- [@zero1025](https://github.com/zero1025)：Panther Lake 平台 Intel AX211 / BE211（`8086:E440`，GF）支持（[#428](../../../pull/428)）。
+- [@Windyskr](https://github.com/Windyskr)：Realtek RTL8852BE 双向 AirDrop（[#350](../../../pull/350)）。
+- [@Shigz007](https://github.com/Shigz007)：按文件类型自动归类收到的文件（[#498](../../../pull/498)）。
+- [@puppywang](https://github.com/puppywang)：托盘显示接收状态和进度（[#285](../../../pull/285)）。
+- [@yiming564](https://github.com/yiming564)：修复「下载」文件夹改过位置时的默认接收目录（[#356](../../../pull/356)）。
 - 同时感谢所有提交完整诊断日志、帮助定位 AX211、AX411/AX1690i、BE200、RTL8852CE、MT7922 及 Apple ID 登录问题的热心测试者（[#30](../../../issues/30)、[#37](../../../issues/37)、[#42](../../../issues/42)、[#53](../../../issues/53)、[#54](../../../issues/54)、[#61](../../../issues/61)、[#62](../../../issues/62)、[#66](../../../issues/66) 等）。
 
 ### 翻译
@@ -49,16 +64,18 @@ nekodrop 是在其他开源项目的基础上做的。这里写清楚哪些是**
 | 项目 | 许可 | 用了什么 | 在 nekodrop 里的位置 |
 |---|---|---|---|
 | [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) 0.6.0（itlwm 分支，macOS） | GPL-2.0 | Intel 22000 系列驱动 `hal_iwx`：固件加载、TLV 解析、context info、收发环、固件命令、寄存器头文件 `if_iwxreg.h`。还有它的 AWDL 策略：信道跟随（44/149 的 min 规则、国家码学习）、接收 Block Ack、BA 期间关混杂、速率阶梯、主机侧单播重发、信标提示 | `iwxradio/`，从内核 C 移植成用户态 C++ 驱动 |
-| ForbiddenItlwm 的固件目录 | Intel 再分发许可 | iwlwifi 固件 `iwlwifi-Qu*-hr-b0-68.ucode` | 随安装包放在 `radio\firmware\` |
+| ForbiddenItlwm / linux-firmware 固件 | Intel / MediaTek 再分发许可 | iwlwifi / mt76 Wi-Fi 固件 | `v3.3+` 安装时按检测到的网卡按需下载并做 SHA-256 校验，缓存至本机 `radio\firmware\` |
 | [raph559/winawdl](https://github.com/raph559/winawdl) | MIT / GPL-2.0（`radio/`） | 在 Windows 上从用户态接管 PCIe 网卡的方法：UMDF 寄存器代理驱动、用户态 DMA、radio 管道协议，以及 RTL8852CE radio 守护进程（`radio/`） | `driver/regproxy/`（支持 Intel 与 RTL8852CE 的 PCI ID）、`iwxradio/`（管道和 DMA）、`radio\nekodrop-radio-rtl.exe` |
 | [raph559/devourer](https://github.com/raph559/devourer)（`winawdl/pcie-windows`） | GPL-2.0 | Realtek RTL8852CE 用户态 PCIe 驱动（`KESTREL_8852C`，内嵌固件与双向 A-MPDU 栈） | 编译打包为 `radio\nekodrop-radio-rtl.exe`（`licenses\devourer-GPL-2.0.txt`） |
+| [ndpyzwy-0w0/DropBridge](https://github.com/ndpyzwy-0w0/DropBridge) | GPL-2.0（其 devourer 补丁；仓库原创部分 MIT） | RTL8821CU bring-up 修正（devourer）：DLFW 固件启动轮询预算、功率跟踪重调、FastRetune 完成确认 | 经 `scripts/patches/devourer-8821cu.patch` 与 `scripts/patch-radio-8821cu.py` 带入 `radio\nekodrop-radio-rtl.exe` |
 | winawdl 的 `awdl/`（`awdld`） | GPL-3.0 或更新（基于 OWL） | AWDL 守护进程：OWL 的协议核心加上 Windows I/O 层和 Wintun | 从源码编译，随安装包放在 `awdl\awdld.exe` |
-| winawdl 的 `airdrop/` | MIT | Python 写的 AirDrop 引擎：mDNS、HTTPS 接收端、发送端、蓝牙信标 | 放在 `airdrop\`，打了两个小补丁（`scripts/patch-engine.py`：固定实例名、备用端口） |
+| [zed-industries/gpui](https://github.com/zed-industries/zed)（`gpui` crate） | Apache-2.0 | GPU 加速的原生 Rust 桌面 UI 框架 | `rust/crates/nekodrop-gpui/`（`v3.3.4+` 正式版桌面客户端） |
+| winawdl 的 `airdrop/` | MIT | 早期（`v3.2.x` 及之前）Python AirDrop 引擎与协议实现参考 | `v3.3+` 已以 Rust 原生重写为 `rust/crates/nekodrop-airdrop/` 并合入 `nekodrop-engine.exe` |
 | [JungyoKim/WirDrop](https://github.com/JungyoKim/WirDrop) | MIT | Apple ID 登录（`appleid`、`appleid-anisette`）：Apple 登录、向 aidc.apple.com 申请 AirDrop 证书、读取 iCloud 通讯录。`installer/nekodrop_identity.py` 参照了它的身份目录格式和 owly-airdrop（MIT）的确认记录 / 哈希处理 | `appleid\appleid.exe`、`appleid\appleid-anisette.exe`，从源码编译，打了一个补丁（`scripts/patch-appleid.py`：手机号默认 +86） |
 | [seemoo-lab/owl](https://github.com/seemoo-lab/owl) | GPL-3.0 | `awdld` 里的 AWDL 实现 | 经由 winawdl |
-| [TakeruF/androp](https://github.com/TakeruF/androp)（`e16323d`） | GPL-3.0-only | 华为分享（Huawei Share）的局域网实现：CoAP 发现、RSA 身份、AES-GCM、DFile 收发（`Sources/huawei_runtime.py`、`huawei_tcp.py`、`scripts/huawei-*.py`） | 原样放在 `huaweishare\androp\`，由 nekodrop 的 Windows 适配层（`installer/huaweishare/`，GPL-3.0）在独立进程里运行；许可证与声明在 `huaweishare\LICENSE.androp.txt`、`NOTICE.androp.md` |
-| [adityatelange/quickshare-cli-py](https://github.com/adityatelange/quickshare-cli-py)（`891c73b`） | MIT | Google Quick Share 的局域网实现：mDNS 发现、握手加密与收发（`src/quickshare/`） | 放在 `quickshare\quickshare\`，发送端打了一个小补丁（`scripts/patch-quickshare.py`：套接字生命周期和本机地址），由 `quickshare-bridge.py` 在独立进程里运行；许可证在 `quickshare\LICENSE.quickshare-cli.txt` |
-| [HyperClix](https://github.com/ZeroFormStudio/HyperClix) | MIT | 小米 Lyra / MiShare 协议定义与线行为参考：mDNS AppData、KCP、同账号认证、Networking 服务、双向 `FileSendProtocol`、SDK `server_info` 与接收侧就绪时序 | 用 C# 独立重新实现；适配后的协议 schema 位于 `app\client\Protocols\xiaomi\`，上游许可见 `LICENSE.hyperclix.txt` |
+| [TakeruF/androp](https://github.com/TakeruF/androp)（`e16323d`） | GPL-3.0-only | 华为分享（Huawei Share）的局域网协议实现参考与独立进程：CoAP 发现、RSA 身份、AES-GCM、DFile 收发 | 独立编译为 `nekodrop-huaweishare.exe`（`rust/crates/nekodrop-huaweishare/`，GPL-3.0）；许可证与声明随安装包放在 `licenses\` |
+| [adityatelange/quickshare-cli-py](https://github.com/adityatelange/quickshare-cli-py)（`891c73b`） | MIT | Google Quick Share 的局域网协议实现参考（mDNS、UKEY2 加密握手与收发） | `v3.3+` 已用 Rust 原生重写为 `rust/crates/nekodrop-quickshare/` 并合入 `nekodrop-engine.exe`；保留上游许可声明 |
+| [HyperClix](https://github.com/ZeroFormStudio/HyperClix) | MIT | 小米 Lyra / MiShare 协议定义与线行为参考：mDNS AppData、KCP、同账号认证、Networking 服务、双向 `FileSendProtocol`、SDK `server_info` 与接收侧就绪时序 | 独立重新实现（早期为 C#，`v3.3+` 迁入 `rust/crates/nekodrop-xiaomi/`）；上游许可见 `LICENSE.hyperclix.txt` |
 | [QRCoder](https://github.com/codebude/QRCoder) 1.9.0 | MIT | 生成小米互传配对二维码 | NuGet 依赖 `QRCoder.dll` |
 | [Wintun](https://www.wintun.net/) | Wintun 许可 | 虚拟网卡 `awdl0` | `awdl\wintun.dll`（预编译） |
 | [TAP-Windows6](https://github.com/OpenVPN/tap-windows6) | GPL-2.0 / OpenVPN | Windows 上网用的“nekodrop”虚拟以太网卡 | 安装时装上（OpenVPN 签名的安装程序） |
@@ -74,14 +91,16 @@ nekodrop 是在其他开源项目的基础上做的。这里写清楚哪些是**
 | [victorlpgazolli/open_share_me](https://github.com/victorlpgazolli/open_share_me) | 小米 MiDrop / ShareMe 的二维码配对、旧版 DH/DES 控制消息和 HTTP/1.0 文件清单格式；用 C# 重新实现，没有复制代码 |
 | [est/mtapy](https://github.com/est/mtapy) | MTA v1 的 BLE 服务/特征身份，以及双向发现仍缺少的协议部分 |
 | [ndpyzwy-0w0/DropBridge](https://github.com/ndpyzwy-0w0/DropBridge) | 交互体验参考：系统通知大图预览 + 一键复制剪贴板（Bitmap + FileDrop 双格式复制与目录边界校验）以及 HEIC / Live Photo 自动伴生 JPG 副本 |
+| [Ray-lea/Argus](https://github.com/Ray-lea/Argus) | GPUI 前端的实现方式与功能布局，尤其是导航切换、悬停动效，以及「关于与更新」页中版本信息、项目链接和支持工具的分组方式 |
 
 ### nekodrop 自己写的部分
 
-- `iwxradio/`：用户态移植本身，以及所有 Windows 特有的部分：两个 MAC 同时运行（AWDL 监听加上独立 PHY 上的 Wi-Fi 站点）、4+4 MiB 无锁共享内存数据面、8 KiB 接收 DMA、WPA2 站点模式（四次握手、密钥交给固件、TLC 速率控制）、TAP 桥接、固件 UMAC 扫描、信标解析和加密方式识别。
-- `app/service/`：Windows 服务：网卡接管、radio 和 awdld 监管、Wi-Fi 管理（DPAPI 加密保存的网络、自动连接、隐藏网络、网页登录识别）。
-- `app/client/`：托盘程序（WPF）、通知、实时传输速率显示、发送窗口、Wi-Fi 窗口、Apple ID 日志脱敏导出、中英文界面。
-- `app/shellext/`：Windows 11 右键菜单。
-- `installer/`：Inno Setup 安装包、本机驱动签名、TAP 配置、诊断报告（`report.ps1`）、BLE 信标（`airdrop-beacon.ps1`）和卸载。
+- `rust/crates/nekodrop-gpui/`、`nekodrop-desktop/`、`nekodrop-win-shell/`、`nekodrop-win-platform/`：原生 Rust + GPUI 桌面客户端（`v3.3.4+` 正式版）、统一侧边栏窗口、Fluent 材质、雷达/列表/访达视图、系统托盘、通知、触控与 9 种语言界面。
+- `rust/crates/nekodrop-engine/`、`nekodrop-service/`、`nekodrop-core/`、`nekodrop-transfer/`、`nekodrop-plugin-host/`：统一 Rust 多协议单二进制引擎（AirDrop、OPPO 互传、小米互传、Quick Share、LocalSend）、`NekoDropService` 系统服务（网卡接管、radio 与 `awdld` 监管、DPAPI 加密 Wi-Fi 配置）、AppContainer 插件沙箱宿主与跨生态规则中继。
+- `iwxradio/`、`mtradio/`、`mtkradio/`、`rtw89radio/`、`radiocommon/`：Intel、MediaTek、Realtek 用户态无线电驱动移植与 Windows 特有适配（双 MAC 并发、无锁 4+4 MiB SHM、WPA2 站点、TAP 桥接、UMAC 扫描）。
+- `app/shellext/`：Windows 11 右键菜单（MSIX 稀疏包）。
+- `app/service/`、`app/client/`：旧版 C# 服务和 WPF 客户端（保留源码供参考及 `v3.2.0` 回退，翻译与内置主题仍被 Rust 客户端复用）。
+- `installer/`：Inno Setup 安装包、按需固件下载与 SHA-256 校验、本机驱动签名、TAP 配置、诊断报告（`report.ps1`）和一键恢复/卸载。
 
 ## 许可
 
@@ -92,7 +111,8 @@ nekodrop 整体以 **GPL-2.0** 发布（见 [LICENSE](../LICENSE)），因为 `i
 - `nekodrop-radio-rtl.exe`（`raph559/winawdl` `radio/` + `raph559/devourer`）：GPL-2.0（`licenses\devourer-GPL-2.0.txt`）。
 - `awdld`：GPL-3.0 或更新，来自 winawdl/OWL，是通过管道通信的独立程序。
 - Quick Share 工作进程（`quickshare\`）：上游 quickshare-cli-py 为 MIT，是通过 stdin/stdout 通信的独立程序，默认关闭。
-- 华为分享工作进程（`huaweishare\`）：GPL-3.0-only，anDrop 的华为分享代码加上 nekodrop 的 Windows 适配层，是通过 stdin/stdout 通信的独立程序，默认关闭。
+- `nekodrop-huaweishare.exe`：GPL-3.0-only，基于 anDrop 的华为分享独立进程，默认关闭。
+- `gpui`（Zed Industries）：Apache-2.0，用于 `nekodrop.exe` 桌面客户端渲染。
 - iwlwifi 固件：Intel 再分发许可（`licenses\iwlwifi-firmware.txt`）。
 - Wintun 和 TAP-Windows：各按其许可。
 

@@ -4,90 +4,93 @@
 
 ## Opening nekodrop
 
-- Click the purple cat in the tray, or press the global shortcut (**Win+Shift+D** by default; change it in Settings → General → Global shortcut).
-- The panel pops up at the bottom right and hides when you click elsewhere. Nearby devices show on the **Radar**. With the list or grid view added ([Settings → Plugins](Plugins-Store-and-Themes-en)), you can switch between them.
+- Click the cat icon in the system tray, or press the global shortcut (**Win+Shift+D** by default; customize it under **Settings → General → Global shortcut**).
+- Starting with `v3.3.4`, the native **Rust + GPUI unified window** brings Home and Settings together behind a collapsible sidebar (`☰`). Home and Settings each remember their own width; the window slides cleanly away from the taskbar, stays open on click-away, remembers where you dragged it, and supports **touchscreen** single-finger tap, list scrolling, and slider dragging (`v3.3.6+`).
+- Nearby devices show on the fixed-center **Radar** with a soft breathing halo and progress arcs. Add the List, Grid, or Finder-style view in [Settings → Plugins](Plugins-Store-and-Themes-en) to switch layouts anytime.
 
-The tray icon follows what's happening: an amber exclamation mark when someone is waiting for your answer, and a teal arrow with progress while receiving. You can choose a colour or single-colour icon in Settings.
+The tray icon reflects live state — amber when waiting for your confirmation and showing progress while receiving. Switch between colour and monochrome icons in Settings.
 
 ## iPhone / Mac → PC (receiving)
 
-1. Make sure the AirDrop logo at the top left of the panel is coloured (receiving is on). Grey means receiving is off; click it and choose **Everyone**.
-2. On the iPhone: Control Center → AirDrop → **Everyone for 10 Minutes**. (If the PC has an Apple ID identity, Contacts Only works too; see [Apple ID and Contacts Only](Apple-ID-Contacts-Only-en).)
-3. On the iPhone, tap Share → AirDrop and pick your PC's name.
-4. The PC shows a notification "XXX wants to AirDrop". Click **Accept** (or **Always accept** so that device isn't asked again).
-5. Files go to `Downloads\nekodrop` by default; change it in Settings → General → Save received files to. Photo notifications include a large preview and **Copy to clipboard**.
+1. Verify the top status bar shows **Ready** (receiving is on). If receiving is off, click the status dropdown or tray menu and choose **Everyone** (or **Contacts Only**).
+2. On your iPhone: Control Center → AirDrop → **Everyone for 10 Minutes** (or **Contacts Only** if your PC has an Apple ID identity; see [Apple ID and Contacts Only](Apple-ID-Contacts-Only-en)).
+3. On your iPhone, tap Share → AirDrop and select your PC's name.
+4. Click **Accept** (or **Always accept**) on the Windows notification. Notification action buttons work whether the main window is open or cold-starting.
+5. Files save to `Downloads\nekodrop` by default. Change the path or turn on **Sort by file type** under **Settings → General** to organize photos, videos, audio, documents, and archives automatically into subfolders.
 
-**Who can send to me**: click the AirDrop logo at the top left and choose **Receiving Off**, **Contacts Only** (experimental) or **Everyone**, just like on an iPhone.
+**Rich Windows notifications:**
+- **Photos:** inline preview image + one-click **Copy to clipboard**;
+- **Videos:** Windows-extracted cover frame thumbnail;
+- **Web links (`.url` / `.webloc`):** fetches titles and cover art for Bilibili (`b23.tv`) and YouTube links with one-click open.
 
-**Auto-accept**: Settings → Network has three levels: **Off** (ask every time), **Contacts** (your own devices and people in your contacts are accepted without asking; needs an Apple ID identity) and **Everyone** (accept from every device).
+**Who can send to me:** Switch between **Receiving Off**, **Contacts Only**, and **Everyone** from the top status dropdown or tray menu, just like on an iPhone.
 
-**Photo format**: under "Photo & video format" in Settings, choose **Compatible** (the iPhone converts to JPG / H.264 before sending) or **Original** (HEIC / HEVC). "Auto-create JPG for HEIC / Live Photos" is on by default. To keep the original creation and modification times of received files, turn on "Preserve original file timestamps" (off by default).
+**Auto-accept:** Under **Settings → Network & receiving**, choose **Off** (ask every time), **Contacts** (auto-accept your own devices and contacts; requires an Apple ID identity), or **Everyone**.
 
-**Received text**: "Auto-copy received text to clipboard" in Settings → Network is off by default. Turn it on to paste received text straight away.
+**Photo format & timestamps:** Pick **Compatible (JPG)** (iPhone converts to JPG / H.264 before sending) or **Original (HEIC / HEVC)**. *Auto-create JPG for HEIC / Live Photos* is on by default; *Preserve original file timestamps* is optional.
 
-**Trusted devices**: devices you chose **Always accept** for are listed under "Always accept from" in Settings, where you can remove them.
+**Received text:** Enable *Auto-copy received text to clipboard* under **Settings → Network & receiving** so incoming plain text and Apple Notes copy straight to your clipboard.
+
+**Trusted devices:** Devices marked **Always accept** appear in Settings and can be removed anytime.
 
 ## PC → iPhone / Mac (sending)
 
-Any of these:
+Pick whichever way fits your workflow:
 
-- In File Explorer, **right-click a file → Send with nekodrop** (in the Windows 11 top-level menu, the classic menu and "Send to"), then pick a device.
+- In File Explorer, **right-click files → Send with nekodrop** (Windows 11 top-level menu, classic menu, and *Send to*), then pick a device.
 - Select files in File Explorer and press **Win+Shift+D**.
-- Use the Windows **Share** panel and choose nekodrop.
-- Open the main panel, drag files in (or click **+ Add files**), then click a device on the radar; or drop files straight onto a device.
-- Click **Paste** in the main panel or press **Ctrl+V** to send copied files, a screenshot, a web address or text. nekodrop reads the clipboard only when you paste.
+- Use the Windows **Share** sheet and choose nekodrop.
+- Open the main panel, drag files into the drop zone (or click **+ Add files**), and click a device — or drop files straight onto a device bubble.
+- Click **Paste** or press **Ctrl+V** on Home to send copied files, screenshots, web URLs, or plain text (nekodrop reads the clipboard only when you paste).
 - Use the **floating drop window** (below).
 
-![The send window (Chinese interface shown)](https://raw.githubusercontent.com/zheznanohana/nekodrop/main/docs/screenshots/send.png)
+![Home panel: radar, drop/paste zone, and recent transfers (Chinese UI shown)](https://raw.githubusercontent.com/zheznanohana/nekodrop/main/docs/screenshots/gpui-home.png)
 
-The receiver should have its screen on and unlocked, AirDrop on, and be near the PC.
+The receiving device should be awake and unlocked, with AirDrop enabled and nearby.
 
-### Web links, text and web images
+### Web links, text, and browser images
 
-- **Links**: AirDrop, LocalSend and Quick Share devices get a real link; OPPO Share and Huawei devices get a `.txt` file. A link sent together with files also becomes a `.txt`.
-- **Text**: pasted text is sent as a `.txt` file.
-- **Web images**: an image dragged out of a browser is sent as the image, not as a link.
+- **Web links:** AirDrop, LocalSend, and Quick Share receive a native link (including dragged `.url` / `.webloc` shortcuts); OPPO Share and Huawei Share receive a `.txt` file. A link sent alongside files also becomes a `.txt`.
+- **Plain text:** Pasted text sends as a `.txt` file.
+- **Browser images:** Images dragged straight out of a web browser are resolved and sent as actual image files rather than links.
 
 ### Floating drop window
 
-Add **Drag float window** in **Settings → Plugins**, then check that "Show floating drop window when dragging files" is on in Settings → General. When you drag files or links from the desktop, File Explorer or a browser, a small window appears at the edge of the screen:
+Enable **Drag float window** in **Settings → Plugins**, and make sure *Show floating drop window when dragging files* is on under **Settings → General**. Dragging files or links from the desktop, Explorer, or a browser slides out a compact edge panel:
 
-- drop on a device to send right away;
-- drop on the staging area, then pick several devices to send to at once;
-- it sits on the right by default; you can move it anywhere or pin it on top.
+- drop directly on a device to send right away;
+- drop on the staging area to select multiple recipients at once;
+- docks on the right by default, and can be dragged anywhere or pinned on top.
 
 ### Default send devices
 
-If you often send to the same device, **right-click it → Set as default send device** in the main panel or the floating window. You can set several. Sending from the right-click menu, the shortcut or the floating bar then goes straight to them. If a device isn't around yet, nekodrop waits about 12 seconds.
+If you regularly send to the same device, **right-click it → Set as default send device** in the main panel or floating window (multiple allowed). Right-click sends, shortcuts, and floating-bar drops then go straight to them (waiting up to ~12 seconds if temporarily offline).
 
 ### Finder-style window
 
-If you like the Mac's AirDrop window, add **Finder-style window**, then turn on "Completely like Finder" in Settings → General. It replaces the small panel.
+If you prefer macOS's AirDrop window, enable **Finder-style window** in **Settings → Plugins** and turn on *Completely like Finder* in **Settings → General**.
 
 ## Good to know when sending
 
-**Cancelling a transfer**: click the device icon once while it's transferring; it turns into a red cross saying "Click again to cancel". Click again to cancel.
-
-**Files of 8 GB and larger (since v3.0.9)**: AirDrop sending and receiving no longer hit the 8 GB single-file limit and switch archive formats automatically when needed. Sending 8 GB or larger files between two nekodrop PCs requires v3.0.9 or later on both sides ([#476](https://github.com/zheznanohana/nekodrop/issues/476)).
-
-**This PC's display name (since v3.1.1)**: unless you type a custom name yourself, nekodrop follows your current Windows computer name automatically. Saving an empty name in Settings restores automatic tracking ([#479](https://github.com/zheznanohana/nekodrop/issues/479)).
-
-**Fewer duplicate notifications (since v3.1.4 / v3.1.6)**: while the main panel, send window, Finder-style window or floating drop window is already visible on screen, transfer start, completion and failure stay in the window instead of popping duplicate Windows notifications ([#481](https://github.com/zheznanohana/nekodrop/issues/481)).
-
-**What can't be sent**: folders can't be sent directly (zip them first), and two files with the same name can't be sent together. Any other regular file can be sent; there's no extension blacklist. See [File types](https://github.com/zheznanohana/nekodrop/blob/main/docs/FILE-TYPES.md).
+- **Certificate-pinned AirDrop targets (`v3.3+`):** Once you choose a recipient, sends and retries stay bound to that device's certificate handle so files never land on a namesake ([#507](https://github.com/zheznanohana/nekodrop/pull/507)).
+- **Cancel a transfer:** Click the active device icon once (turns into a red cross saying *Click again to cancel*), then click again.
+- **Files 8 GB and larger:** AirDrop has no 8 GB single-file cap and switches archive formats automatically (PC-to-PC 8 GB+ transfers require `v3.0.9+` on both PCs, [#476](https://github.com/zheznanohana/nekodrop/issues/476)).
+- **Automatic PC name:** Follows your Windows computer name unless you set a custom name; saving a blank name restores automatic tracking ([#479](https://github.com/zheznanohana/nekodrop/issues/479)).
+- **Fewer duplicate notifications:** When the main panel, send window, Finder window, or floating drop window is visible on screen, transfer status stays in-window instead of firing duplicate toasts ([#481](https://github.com/zheznanohana/nekodrop/issues/481)).
+- **What can't be sent:** Folders can't be sent directly (zip them first), and two files with the same name can't be sent together. Every other regular file works with no extension blacklist — see [File types](https://github.com/zheznanohana/nekodrop/blob/main/docs/FILE-TYPES.md).
 
 ## Differences in On-demand mode
 
-If you use **Take the card when sharing** (or your card supports On demand only):
+If you use **Take the card when sharing** (or your card is On-Demand only):
 
-- The radar shows "On standby: the card is taken briefly when you send".
-- Opening the main window or expanding the floating drop window also takes the card and starts looking for devices.
-- When you send, nekodrop takes the card first, then looks for devices. **Windows loses Wi-Fi during this time.**
-- When an iPhone nearby opens the AirDrop share sheet, the PC notices over Bluetooth and takes the card too, so the iPhone can see you.
-- After a transfer, once it's idle for a while (90 seconds by default), the card goes back to Windows.
+- The radar shows *On standby: the card is taken briefly when you send*.
+- Opening the main panel or expanding the floating drop window also takes the card to scan for devices.
+- Sending takes the card first before searching — **Windows loses Wi-Fi on that card during the transfer**.
+- When a nearby iPhone opens AirDrop, Bluetooth triggers an automatic takeover so your PC appears.
+- After being idle (90 seconds by default), the card returns to Windows automatically.
 
 See [Modes](Modes-Concurrent-vs-On-Demand-en).
 
 ## History
 
-The main panel shows **Received** and **Sent**; **All history** lets you search, resend, copy links or open files. Clearing history doesn't delete saved files.
+Toggle between **Recent received** and **Recent sent** at the bottom of Home, or click **All history** to search, resend, copy links, or open files. Clearing history never deletes saved files on disk.

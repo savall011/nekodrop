@@ -53,6 +53,7 @@ use std::{
     collections::HashMap,
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
+    sync::RwLock,
 };
 // ---------------------------------------------------------------------------
 // FileTimestamps (FileTimestamps.cs)
@@ -60,6 +61,31 @@ use std::{
 
 /// Optional application-supplied image metadata reader.
 pub type ImageCaptureReader<'a> = dyn Fn(&Path) -> Option<SystemTime> + 'a;
+/// Function pointer hook for EXIF capture-time extraction (e.g. `nekodrop_media::exif::read_shooting_time`).
+pub type ExifTimeFn = fn(&Path) -> Option<SystemTime>;
+
+static EXIF_TIME_HOOK: RwLock<Option<ExifTimeFn>> = RwLock::new(None);
+
+/// Registers a global EXIF shooting-time reader so `FileTimestamps::apply_received`
+/// and `FileTimestamps::try_read_media_capture_utc` can use it without creating a
+/// crate dependency cycle.
+pub fn register_exif_time_reader(reader: ExifTimeFn) {
+    if let Ok(mut guard) = EXIF_TIME_HOOK.write() {
+        *guard = Some(reader);
+    }
+}
+
+/// Clears the global EXIF shooting-time reader (mainly for unit tests).
+pub fn clear_exif_time_reader() {
+    if let Ok(mut guard) = EXIF_TIME_HOOK.write() {
+        *guard = None;
+    }
+}
+
+fn registered_exif_time(path: &Path) -> Option<SystemTime> {
+    let hook = EXIF_TIME_HOOK.read().ok().and_then(|g| *g)?;
+    hook(path)
+}
 
 /// Bundle of optional UTC timestamps for one file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -347,7 +373,32 @@ impl FileTimestamps {
         Self::set_file_times_utc(path, crt, mtime, acc)
     }
 
+    pub fn apply_received_with_exif(
+        file_path: impl AsRef<Path>,
+        wire: FileTimestampSet,
+        allow_media_fallback: bool,
+        exif: Option<ExifTimeFn>,
+    ) -> bool {
+        match exif {
+            Some(f) => Self::apply_received_with_image_reader(
+                file_path,
+                wire,
+                allow_media_fallback,
+                Some(&f),
+            ),
+            None => Self::apply_received(file_path, wire, allow_media_fallback),
+        }
+    }
+
     pub fn copy_from_file(source: impl AsRef<Path>, target: impl AsRef<Path>) -> bool {
+        Self::copy_from_file_with_exif(source, target, None)
+    }
+
+    pub fn copy_from_file_with_exif(
+        source: impl AsRef<Path>,
+        target: impl AsRef<Path>,
+        exif: Option<ExifTimeFn>,
+    ) -> bool {
         let src = source.as_ref();
         let dst = target.as_ref();
         if !src.is_file() || !dst.is_file() {
@@ -361,6 +412,16 @@ impl FileTimestamps {
         };
         let crt = meta.created().unwrap_or(mtime);
         let acc = meta.accessed().unwrap_or(mtime);
+        if let Some(f) = exif {
+            if let Some(capture) = f(src).and_then(|t| Self::sanitize_utc(Some(t))) {
+                let now = SystemTime::now();
+                let looks_recent = abs_duration(now, mtime) < Duration::from_secs(180)
+                    && mtime.duration_since(capture).is_ok_and(|d| d > Duration::from_secs(180));
+                if looks_recent {
+                    return Self::set_file_times_utc(dst, capture, capture, capture);
+                }
+            }
+        }
         Self::set_file_times_utc(dst, crt, mtime, acc)
     }
 
@@ -401,7 +462,9 @@ impl FileTimestamps {
         image_capture_reader: Option<&ImageCaptureReader<'_>>,
     ) -> Option<SystemTime> {
         if MediaTypes::is_image(path) {
-            return image_capture_reader.and_then(|f| f(path));
+            return image_capture_reader
+                .and_then(|f| f(path))
+                .or_else(|| registered_exif_time(path));
         }
         let ext = path.extension().and_then(|e| e.to_str())?;
         if ext.eq_ignore_ascii_case("mov")

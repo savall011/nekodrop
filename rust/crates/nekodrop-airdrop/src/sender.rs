@@ -25,7 +25,7 @@ use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use tokio_rustls::client::TlsStream;
-use tokio_rustls::rustls::pki_types::ServerName;
+use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
 use tokio_rustls::rustls::{AlertDescription, ClientConfig};
 use tokio_rustls::TlsConnector;
 
@@ -34,8 +34,7 @@ pub const ASK_TIMEOUT: Duration = Duration::from_secs(90);
 pub const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the receiver may take to put a file of 8 GiB or more in its place before it answers.
 const LARGE_ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
-const IO_BLOCK_BYTES: usize = 512 * 1024;
-const CHUNK_FLUSH_BYTES: usize = 64 * 1024;
+
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -80,6 +79,7 @@ impl std::fmt::Display for ProbeError {
 
 #[derive(Debug)]
 pub enum DeliverError {
+    ReceiverChanged,
     Cancelled,
     Timeout { was_accepted: bool },
     Retryable { ask_drop: bool, refused: bool, reached: bool, detail: String },
@@ -229,6 +229,11 @@ impl Packer {
             }
         }
     }
+}
+
+/// Progress and TotalBytes describe file data, not CPIO/ZIP framing.
+pub fn payload_bytes(files: &[OutgoingFile]) -> u64 {
+    files.iter().map(|f| f.size).sum()
 }
 
 pub fn archive_bytes(files: &[OutgoingFile]) -> u64 {
@@ -392,13 +397,24 @@ async fn post_plist<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     Ok((status, resp_body))
 }
 
+pub struct ReceiverIdentity {
+    pub name: String,
+    pub model: Option<String>,
+    pub certificate: CertificateDer<'static>,
+}
+
+fn leaf(stream: &TlsStream<TcpStream>) -> Option<&CertificateDer<'static>> {
+    stream.get_ref().1.peer_certificates()?.first()
+}
+
 pub async fn receiver_identity(
     address: Ipv6Addr,
     port: u16,
     scope: u32,
     tls: Arc<ClientConfig>,
-) -> Result<Option<(String, Option<String>)>, ProbeError> {
+) -> Result<Option<ReceiverIdentity>, ProbeError> {
     let stream = connect_tls(address, port, scope, &tls, CONNECT_TIMEOUT).await?;
+    let certificate = leaf(&stream).cloned().ok_or_else(|| ProbeError::Unwilling("missing receiver certificate".into()))?;
     let mut conn = Conn::new(stream);
     let mut dict = plist::Dictionary::new();
     if let Some(rec) = identity::record() {
@@ -422,10 +438,11 @@ pub async fn receiver_identity(
         return Ok(None);
     };
     let model = ans.get("ReceiverModelName").and_then(|v| v.as_string()).map(str::to_string);
-    Ok(Some((name.to_string(), model)))
+    Ok(Some(ReceiverIdentity { name: name.to_string(), model, certificate }))
 }
 
 pub struct SendWatch {
+    pub(crate) receiver: CertificateDer<'static>,
     events: Arc<Events>,
     pub key: String,
     pub total: u64,
@@ -438,8 +455,15 @@ pub struct SendWatch {
 }
 
 impl SendWatch {
-    pub fn new(events: Arc<Events>, key: String, total: u64, on_progress: Box<dyn Fn() + Send + Sync>) -> Arc<Self> {
+    pub fn new(
+        events: Arc<Events>,
+        key: String,
+        total: u64,
+        receiver: CertificateDer<'static>,
+        on_progress: Box<dyn Fn() + Send + Sync>,
+    ) -> Arc<Self> {
         Arc::new(SendWatch {
+            receiver,
             events,
             key,
             total,
@@ -470,8 +494,14 @@ impl SendWatch {
         self.events.say("send", obj);
     }
 
-    pub fn connected(&self) {
+    // Check every new connection, including retries, before /Ask can disclose
+    // filenames, a preview or a URL. /Upload uses this same TLS stream.
+    fn connected(&self, stream: &TlsStream<TcpStream>) -> Result<(), DeliverError> {
+        if leaf(stream) != Some(&self.receiver) {
+            return Err(DeliverError::ReceiverChanged);
+        }
         self.reached.store(true, Ordering::Release);
+        Ok(())
     }
 
     pub fn accepted(&self) {
@@ -480,9 +510,6 @@ impl SendWatch {
     }
 
     pub fn progress(&self, done: u64) {
-        if let Some(cb) = self.on_progress.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            cb();
-        }
         let now = Instant::now();
         {
             let mut s = self.said.lock().unwrap_or_else(|e| e.into_inner());
@@ -490,6 +517,9 @@ impl SendWatch {
                 return;
             }
             *s = Some(now);
+        }
+        if let Some(cb) = self.on_progress.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            cb();
         }
         self.state("sending", Some(done.min(self.total)), None, None);
     }
@@ -578,20 +608,26 @@ fn link_ask_body(sender_name: &str, urls: &[String], transfer_id: &str) -> plist
     dict
 }
 
+// Pack the length and CRLF into the existing upload allocation. Separate
+// writes of these few bytes create tiny TLS records with TCP_NODELAY.
+const HEADROOM: usize = 2 * std::mem::size_of::<usize>() + 2;
+
+fn frame_chunk(buf: &mut Vec<u8>) -> &[u8] {
+    let len = buf.len() - HEADROOM;
+    debug_assert!(len > 0);
+    let header = format!("{len:x}\r\n");
+    let start = HEADROOM - header.len();
+    buf[start..HEADROOM].copy_from_slice(header.as_bytes());
+    buf.extend_from_slice(b"\r\n");
+    &buf[start..]
+}
+
 async fn write_chunk<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     conn: &mut Conn<S>,
-    data: &[u8],
+    buf: &mut Vec<u8>,
     watch: &SendWatch,
 ) -> Result<(), DeliverError> {
-    if data.is_empty() {
-        return Ok(());
-    }
-    let prefix = format!("{:x}\r\n", data.len());
-    let fut = tokio::time::timeout(UPLOAD_IDLE_TIMEOUT, async {
-        conn.write_all(prefix.as_bytes()).await?;
-        conn.write_all(data).await?;
-        conn.write_all(b"\r\n").await
-    });
+    let fut = tokio::time::timeout(UPLOAD_IDLE_TIMEOUT, conn.write_all(frame_chunk(buf)));
     tokio::select! {
         r = fut => match r {
             Ok(Ok(())) => Ok(()),
@@ -638,7 +674,7 @@ pub async fn deliver(
         },
         _ = watch.abort.notified() => return Err(DeliverError::Cancelled),
     };
-    watch.connected();
+    watch.connected(&stream)?;
 
     let mut conn = Conn::new(stream);
     let transfer_id = uuid::Uuid::new_v4().to_string().to_uppercase();
@@ -672,7 +708,7 @@ pub async fn deliver(
         return Ok(Outcome::Declined);
     }
 
-    let total: u64 = files.iter().map(|f| f.size).sum();
+    let total = payload_bytes(files);
     log::info!(
         "accepted; sending {} file(s), {:.1} MB",
         files.len(),
@@ -696,13 +732,16 @@ pub async fn deliver(
 
     let started = Instant::now();
     let broken = |e: cpio::CpioError| DeliverError::Failed { reached: true, detail: e.0 };
-    let mut wire_buf = Vec::with_capacity(CHUNK_FLUSH_BYTES * 2);
-    let mut read_buf = vec![0u8; IO_BLOCK_BYTES];
-    let mut packed = packer.start(&mut wire_buf).map_err(broken)?;
+    let block=nekodrop_transfer::tuning::size("airdrop","fileRead");
+    let flush=nekodrop_transfer::tuning::size("airdrop","flushThreshold");
+    let mut wire_buf = Vec::with_capacity(block + flush + 1024);
+    wire_buf.resize(HEADROOM, 0);
+    let mut read_buf = vec![0u8; block];
+    packer.start(&mut wire_buf).map_err(broken)?;
+    let mut payload = 0u64;
 
     for file in files {
-        packed += packer.file(file, &mut wire_buf).map_err(broken)?;
-        watch.progress(packed);
+        packer.file(file, &mut wire_buf).map_err(broken)?;
 
         let mut f = tokio::fs::File::open(&file.path)
             .await
@@ -724,19 +763,19 @@ pub async fn deliver(
                 });
             }
             remaining -= n as u64;
-            packed += packer.data(&read_buf[..n], &mut wire_buf);
-            watch.progress(packed);
-            if wire_buf.len() >= CHUNK_FLUSH_BYTES {
-                write_chunk(&mut conn, &wire_buf, watch).await?;
-                wire_buf.clear();
+            packer.data(&read_buf[..n], &mut wire_buf);
+            payload += n as u64;
+            watch.progress(payload);
+            if wire_buf.len() >= HEADROOM + flush {
+                write_chunk(&mut conn, &mut wire_buf, watch).await?;
+                wire_buf.truncate(HEADROOM);
             }
         }
     }
 
-    packed += packer.finish(&mut wire_buf).map_err(broken)?;
-    watch.progress(packed);
-    if !wire_buf.is_empty() {
-        write_chunk(&mut conn, &wire_buf, watch).await?;
+    packer.finish(&mut wire_buf).map_err(broken)?;
+    if wire_buf.len() > HEADROOM {
+        write_chunk(&mut conn, &mut wire_buf, watch).await?;
     }
 
     tokio::select! {
@@ -751,6 +790,7 @@ pub async fn deliver(
         _ = watch.abort.notified() => return Err(DeliverError::Cancelled),
     }
 
+    let upload_elapsed = started.elapsed();
     watch.uploaded();
 
     let patience = if needs_zip(files) { LARGE_ANSWER_TIMEOUT } else { UPLOAD_IDLE_TIMEOUT };
@@ -773,7 +813,10 @@ pub async fn deliver(
         return Ok(Outcome::Refused);
     }
     let secs = started.elapsed().as_secs_f64().max(0.001);
-    let mbs = packed as f64 / (1024.0 * 1024.0) / secs;
+    let mbs = payload as f64 / (1024.0 * 1024.0) / secs;
+    log::info!("AirDrop TX bytes={} upload_ms={} ack_ms={} upload_MiB_s={:.1} total_MiB_s={:.1}",
+        total, upload_elapsed.as_millis(), started.elapsed().saturating_sub(upload_elapsed).as_millis(),
+        total as f64 / 1048576. / upload_elapsed.as_secs_f64().max(0.001), mbs);
     log::info!("sent, at {mbs:.1} MB/s");
     Ok(Outcome::Sent)
 }
@@ -812,7 +855,7 @@ pub async fn deliver_urls(
         },
         _ = watch.abort.notified() => return Err(DeliverError::Cancelled),
     };
-    watch.connected();
+    watch.connected(&stream)?;
 
     let mut conn = Conn::new(stream);
     let transfer_id = uuid::Uuid::new_v4().to_string().to_uppercase();
@@ -853,6 +896,21 @@ pub async fn deliver_urls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_reuses_one_frame_without_stale_prefix_or_trailer() {
+        let mut buf = vec![0; HEADROOM];
+        for n in [15, 16, 512 * 1024 + 32, 1, 0xffff, 0x10000] {
+            buf.resize(HEADROOM + n, 0xa5);
+            let frame = frame_chunk(&mut buf);
+            let prefix = format!("{n:x}\r\n");
+            assert!(frame.starts_with(prefix.as_bytes()));
+            assert_eq!(frame.len(), prefix.len() + n + 2);
+            assert!(frame[prefix.len()..prefix.len() + n].iter().all(|b| *b == 0xa5));
+            assert!(frame.ends_with(b"\r\n"));
+            buf.truncate(HEADROOM);
+        }
+    }
     use base64::Engine;
 
     #[test]
@@ -877,6 +935,18 @@ mod tests {
         assert!(file_icon(None).is_none());
     }
 
+    #[test]
+    fn race_counts_file_bytes_without_cpio_records() {
+        let files = [OutgoingFile {
+            path: PathBuf::new(),
+            name: "nekorace-0123456789abcdef01234567.bin".into(),
+            size: nekodrop_transfer::sample::BYTES,
+            mtime: 1,
+        }];
+        assert_eq!(payload_bytes(&files), 1_000_000_000);
+        assert_eq!(archive_bytes(&files), 1_000_000_512);
+    }
+
     /// One file of 8 GiB turns the whole transfer into a ZIP, as Apple's sender does (#476).
     #[test]
     fn large_files_go_as_a_zip() {
@@ -887,7 +957,8 @@ mod tests {
         let large = [file("a", 3), file("b", 1 << 33)];
         let mut packer = Packer::new(&large);
         assert_eq!(packer.content_type(), "application/zip");
-        assert!(archive_bytes(&large) > (1 << 33) + 3);
+        assert_eq!(payload_bytes(&large), (1 << 33) + 3);
+        assert!(archive_bytes(&large) > payload_bytes(&large));
         let mut wire = Vec::new();
         let mut made = packer.start(&mut wire).unwrap();
         made += packer.file(&large[0], &mut wire).unwrap();

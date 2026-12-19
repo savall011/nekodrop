@@ -8,7 +8,6 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, 
 
 pub const BLOCK_BYTES: usize = 64 * 1024;
 pub const STORED: u32 = 0x8000_0000;
-const OUT_CHUNK: usize = 256 * 1024;
 
 #[derive(Debug)]
 pub struct DvzipError(pub String);
@@ -53,7 +52,7 @@ impl Decoder {
             block_stored: false,
             inflater: None,
             gzip_done: false,
-            out: vec![0; OUT_CHUNK],
+            out: vec![0; nekodrop_transfer::tuning::size("airdrop","dvzipRead")],
             decoded: 0,
         }
     }
@@ -63,7 +62,7 @@ impl Decoder {
         match self.mode {
             Mode::Sniff => self.held.is_empty(),
             Mode::Gzip(_) => self.gzip_done,
-            Mode::Blocks => self.held.is_empty() && self.block_left == 0 && self.inflater.is_none(),
+            Mode::Blocks => self.held.is_empty() && self.block_left == 0,
         }
     }
 
@@ -114,7 +113,14 @@ impl Decoder {
                 self.held.clear();
                 self.block_left = value & 0x7fff_ffff;
                 self.block_stored = value & STORED != 0;
-                self.inflater = if self.block_stored || self.block_left == 0 { None } else { Some(Box::new(Decompress::new(true))) };
+                // One independent zlib stream per compressed block. Reuse the
+                // window, but never its dictionary or checksum between blocks.
+                if !self.block_stored && self.block_left > 0 {
+                    match &mut self.inflater {
+                        Some(z) => z.reset(true),
+                        None => self.inflater = Some(Box::new(Decompress::new(true))),
+                    }
+                }
                 continue;
             }
             let take = (self.block_left as usize).min(data.len());
@@ -134,7 +140,6 @@ impl Decoder {
                     if !ended {
                         return Err(DvzipError("truncated compressed block".into()).into());
                     }
-                    self.inflater = None;
                 }
             }
         }
@@ -338,6 +343,26 @@ mod tests {
         for step in [1, 3, 4096, 1 << 20] {
             assert_eq!(decode(&body, step), data);
         }
+    }
+
+    #[test]
+    fn independent_compressed_blocks_with_stored_gap_and_bad_checksum() {
+        let mut enc = Encoder::new();
+        let mut bytes = Vec::new();
+        enc.push(&[1; BLOCK_BYTES], &mut bytes);
+        let first_end = bytes.len();
+        bytes.extend_from_slice(&(STORED | 3).to_be_bytes());
+        bytes.extend_from_slice(b"xyz");
+        enc.push(&[9; BLOCK_BYTES], &mut bytes);
+        enc.finish(&mut bytes);
+        assert!(first_end < BLOCK_BYTES && bytes.len() < BLOCK_BYTES);
+        let expected = [&[1; BLOCK_BYTES][..], b"xyz", &[9; BLOCK_BYTES]].concat();
+        assert_eq!(decode(&bytes, 7), expected);
+        let mut d = Decoder::new();
+        d.feed::<DvzipError>(&bytes[..first_end], &mut |_| Ok(())).unwrap();
+        assert!(d.at_boundary());
+        *bytes.last_mut().unwrap() ^= 1;
+        assert!(d.feed::<DvzipError>(&bytes[first_end..], &mut |_| Ok(())).is_err());
     }
 
     #[test]

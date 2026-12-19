@@ -3,7 +3,7 @@
 ; needed), the user-mode radios, awdld + Wintun, the native Rust AirDrop engine
 ; (nekodrop-airdrop.exe), native Rust protocol workers, the register-proxy
 ; driver, TAP-Windows, firewall rules and the service.
-#define AppVersion "3.2.0"
+#define AppVersion "3.4.4"
 
 [Setup]
 AppId={{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}
@@ -16,7 +16,11 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
+#ifdef WpfRollback
+OutputBaseFilename=rollback-wpf-{#AppVersion}-setup
+#else
 OutputBaseFilename=nekodrop-{#AppVersion}-setup
+#endif
 OutputDir=..\build
 SolidCompression=yes
 WizardStyle=modern
@@ -39,6 +43,9 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "uk"; MessagesFile: "compiler:Languages\Ukrainian.isl"
 
 [CustomMessages]
+Mcp=AI assistant (MCP)
+zh.Mcp=AI 助手 (MCP)
+zht.Mcp=AI 助手 (MCP)
 ServiceDisabled=nekodrop was updated. AirDrop is paused because its Windows service is disabled.%n%nTo use it again, set nekodrop AirDrop to Automatic and start it in Windows Services.
 zh.ServiceDisabled=nekodrop 已更新。Windows 服务仍处于禁用状态，AirDrop 暂停使用。%n%n如需恢复，请在 Windows「服务」中把 nekodrop AirDrop 的启动类型改为「自动」并启动。
 zht.ServiceDisabled=nekodrop 已更新。Windows 服務仍處於停用狀態，AirDrop 暫停使用。%n%n如需恢復，請在 Windows「服務」中把 nekodrop AirDrop 的啟動類型改為「自動」並啟動。
@@ -91,10 +98,18 @@ uk.ClashEgress=Стежити за Wi-Fi nekodrop у клієнтах Clash (д�
 uk.ServiceDisabled=nekodrop оновлено. AirDrop призупинено, бо його службу Windows вимкнено.%n%nЩоб знову користуватися ним, установіть для служби nekodrop AirDrop тип запуску «Автоматично» і запустіть її в «Службах» Windows.
 
 [Tasks]
-Name: "desktop"; Description: "{cm:Desktop}"; Flags: unchecked
+#ifndef WpfRollback
+Name: "mcp"; Description: "{cm:Mcp}"
+#endif
+Name: "desktop"; Description: "{cm:Desktop}"
 
 [Files]
-Source: "..\build\stage\*"; DestDir: "{tmp}\nekodrop-stage"; Flags: recursesubdirs ignoreversion deleteafterinstall
+#ifdef WpfRollback
+Source: "..\build\stage-wpf\*"; DestDir: "{tmp}\nekodrop-stage"; Flags: recursesubdirs ignoreversion deleteafterinstall
+#else
+Source: "..\build\stage\nekodrop-mcp.exe"; DestDir: "{tmp}\nekodrop-stage"; Tasks: mcp; Flags: ignoreversion deleteafterinstall
+Source: "..\build\stage\*"; Excludes: "nekodrop-mcp.exe"; DestDir: "{tmp}\nekodrop-stage"; Flags: recursesubdirs ignoreversion deleteafterinstall
+#endif
 
 [Icons]
 ; The AppUserModelID lets Windows show nekodrop's notifications under its own name.
@@ -118,7 +133,7 @@ Type: files; Name: "{autoprograms}\nekodrop - disable Clash TUN switching.lnk"
 [Run]
 ; Started as the signed-in user: the first start registers the Explorer
 ; "用 nekodrop 发送" menu, Send To and the notification protocol for that user.
-Filename: "{app}\nekodrop.exe"; Description: "{cm:StartNow}"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: ShouldLaunchClient
+Filename: "{app}\nekodrop.exe"; Parameters: "{code:GetClientParameters}"; Description: "{cm:StartNow}"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: ShouldLaunchClient
 
 [UninstallRun]
 Filename: "{app}\nekodrop-flclash-link.exe"; Parameters: "--disable"; Flags: waituntilterminated skipifdoesntexist runhidden; RunOnceId: "nekodrop-clashegress"
@@ -144,6 +159,20 @@ begin
 end;
 
 // True when modules.json (written by install.ps1 just now) lists Clash TUN switching.
+// AC 3165 LAN-share-only installs keep the native Wi-Fi driver and skip AirDrop.
+function LanShareOnlyInstall: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\lan-share-only'));
+end;
+
+function GetClientParameters(Param: String): String;
+begin
+  if LanShareOnlyInstall then
+    Result := '--settings'
+  else
+    Result := '';
+end;
+
 function ClashModuleOn: Boolean;
 var
   Json: AnsiString;
@@ -153,7 +182,7 @@ end;
 
 function ShouldLaunchClient: Boolean;
 begin
-  Result := not InstallFailed and not ServiceDisabled;
+  Result := not InstallFailed and (not ServiceDisabled or LanShareOnlyInstall);
 end;
 
 function GetCustomSetupExitCode: Integer;
@@ -223,7 +252,7 @@ begin
         Log(Format('Could not enable the Clash TUN watcher (error %d).', [Code]));
     // The Wi-Fi recovery script disables the service; keep it that way (#199).
     if RegQueryDWordValue(HKLM, 'SYSTEM\CurrentControlSet\Services\NekoDropService', 'Start', StartType) and
-        (StartType = 4) then
+        (StartType = 4) and not LanShareOnlyInstall then
     begin
       ServiceDisabled := True;
       Log('NekoDropService is disabled. Skipping client launch.');
@@ -234,7 +263,8 @@ begin
     begin
       // Non-postinstall [Run] entries execute before this hook copies the new client.
       LaunchArgs := '--background';
-      if CommandLineHas('/SHOWAPP') then LaunchArgs := '';
+      if CommandLineHas('/SHOWAPP') then
+        if LanShareOnlyInstall then LaunchArgs := '--settings' else LaunchArgs := '';
       if not ExecAsOriginalUser(ExpandConstant('{app}\nekodrop.exe'), LaunchArgs,
           ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code) then
         Log(Format('Could not start the installed client (error %d).', [Code]));

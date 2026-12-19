@@ -128,6 +128,12 @@ internal sealed class DefaultAutoDispatch
     readonly HashSet<string> _failedDeviceIds = new(StringComparer.Ordinal);
     readonly List<DefaultTarget> _pending = [];
     readonly List<DefaultTarget> _disabled = [];
+    readonly HashSet<DefaultTarget> _ambiguous = [];
+
+    public string BlockedReason(DefaultTarget target, Settings settings) =>
+        _ambiguous.Contains(target)
+            ? L.F("def.ambiguous", target.Name)
+            : DefaultDevices.ProtocolBlockedReason(target, settings);
 
     DateTime _deadlineUtc;
     bool _sessionActive;
@@ -147,6 +153,7 @@ internal sealed class DefaultAutoDispatch
     public void Reset()
     {
         _targets.Clear();
+        _ambiguous.Clear();
         _dispatchedIndices.Clear();
         _dispatchedDeviceIds.Clear();
         _sentDeviceIds.Clear();
@@ -192,7 +199,7 @@ internal sealed class DefaultAutoDispatch
         var ready = new List<Device>();
         if (!_sessionActive) return ready;
 
-        var live = liveDevices.Where(d => !d.ForAsk).ToList();
+        var live = liveDevices.Where(d => !d.ForAsk && !d.Stale).ToList();
         _pending.Clear();
         _disabled.Clear();
 
@@ -200,7 +207,11 @@ internal sealed class DefaultAutoDispatch
         {
             if (_dispatchedIndices.Contains(i)) continue;
             var target = _targets[i];
-            if (DefaultDevices.ProtocolBlockedReason(target, settings).Length > 0)
+            // A busy namesake still counts. Once ambiguous, losing one
+            // match cannot tell us which receiver the user meant.
+            var matches = live.Where(target.Matches).Take(2).ToList();
+            if (matches.Count > 1) _ambiguous.Add(target);
+            if (_ambiguous.Contains(target) || DefaultDevices.ProtocolBlockedReason(target, settings).Length > 0)
             {
                 _disabled.Add(target);
                 continue;
@@ -211,9 +222,8 @@ internal sealed class DefaultAutoDispatch
                 continue;
             }
 
-            var match = live.FirstOrDefault(d => target.Matches(d) && !_dispatchedDeviceIds.Contains(d.Id) && !d.Busy)
-                     ?? live.FirstOrDefault(d => target.Matches(d) && !_dispatchedDeviceIds.Contains(d.Id));
-            if (match is not null && !match.Busy)
+            var match = matches.FirstOrDefault();
+            if (match is { Busy: false, Stale: false } && !_dispatchedDeviceIds.Contains(match.Id))
             {
                 _dispatchedIndices.Add(i);
                 _dispatchedDeviceIds.Add(match.Id);

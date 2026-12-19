@@ -131,10 +131,21 @@ async fn listen(
 struct Peer {
     ep: SocketAddrV4,
     name: String,
-    seen: Instant,
+    seen: Option<Instant>,
     retry: Instant,
     began: Instant,
     waiting: bool,
+}
+impl Peer {
+    // Expire the radar entry once, not the live receiver. A later mDNS
+    // announcement must reuse that receiver rather than starting a second one.
+    fn expire(&mut self, now: Instant) -> bool {
+        if self.seen.is_some_and(|t| now.duration_since(t) > Duration::from_secs(65)) {
+            self.seen = None;
+            return true;
+        }
+        false
+    }
 }
 struct Pending {
     answer: watch::Sender<Option<bool>>,
@@ -174,8 +185,8 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
                let id=format!("mlx:{ep}");
                if peers.len()>=64&&!peers.contains_key(&id){continue}
                emit(json!({"event":"peer","protocol":"xiaomi-lyra","id":id,"name":name,"model":"Xiaomi HyperOS","address":ep.ip()}));
-               let p=peers.entry(id).or_insert_with(||Peer{ep,name:name.clone(),seen:Instant::now(),retry:Instant::now(),began:Instant::now(),waiting:false});
-               p.seen=Instant::now();p.name=name;
+               let p=peers.entry(id).or_insert_with(||Peer{ep,name:name.clone(),seen:None,retry:Instant::now(),began:Instant::now(),waiting:false});
+               p.seen=Some(Instant::now());p.name=name;
            },
            Some(task)=tasks.join_next()=>{
                let (id,peer)=task?;jobs.remove(&id);
@@ -187,7 +198,8 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
            },
            _=tick.tick()=>{
                peers.retain(|id,p|{
-                   if p.seen.elapsed()>Duration::from_secs(65){emit(json!({"event":"peer_gone","id":id}));false}else{true}
+                   if p.expire(Instant::now()) { emit(json!({"event":"peer_gone","id":id})); }
+                   p.seen.is_some() || p.waiting
                });
                for (peer,p) in &mut peers{
                    if p.waiting||p.retry>Instant::now()||tasks.len()>=12{continue}
@@ -212,13 +224,14 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
                let Some(v)=command else{break};
                let id=v["id"].as_str().unwrap_or_default().to_owned();
                match v["do"].as_str().unwrap_or_default(){
+            "buffers" => emit(nekodrop_transfer::tuning::command("xiaomi-lyra", &v)),
                    "quit"=>break,
                    "answer"=>if let Some(job)=jobs.get(&id){job.answer.send_if_modified(|state|{if state.is_some(){false}else{*state=Some(v["accept"]==true);true}});},
                    "cancel"=>if let Some(job)=jobs.get(&id){let _=job.cancel.send(true);},
                    "send"=>{
                        let paths=serde_json::from_value::<Vec<PathBuf>>(v["files"].clone()).unwrap_or_default();
                        let peer=peers.get(v["peer"].as_str().unwrap_or_default());
-                       let Some(p)=peer.filter(|_|!paths.is_empty()&&!jobs.contains_key(&id)&&tasks.len()<24) else{
+                       let Some(p)=peer.filter(|p|p.seen.is_some()&&!paths.is_empty()&&!jobs.contains_key(&id)&&tasks.len()<24) else{
                            emit(json!({"event":"send","id":id,"state":"failed","reason":"Lyra peer or files unavailable"}));continue
                        };
                        let ep=p.ep;let job=Job{id:id.clone(),local,peer:*ep.ip(),name:opts.device_name.clone(),folder:PathBuf::new()};
@@ -242,6 +255,26 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
     tasks.shutdown().await;
     Ok(())
 }
+#[test]
+fn a_missed_advertisement_keeps_the_receiver() {
+    let now = Instant::now();
+    let mut peer = Peer {
+        ep: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1234),
+        name: String::new(),
+        seen: Some(now),
+        retry: now,
+        began: now,
+        waiting: true,
+    };
+    assert!(!peer.expire(now + Duration::from_secs(65)));
+    let later = now + Duration::from_secs(66);
+    assert!(peer.expire(later));
+    assert!(peer.waiting && peer.seen.is_none());
+    assert!(!peer.expire(later));
+    peer.seen = Some(later);
+    assert!(peer.waiting && !peer.expire(later));
+}
+
 #[test]
 fn advertisement() {
     let data="AkEBU4pAH7A2AAnZP7cFBwEHFiAKAwGl5gECASAjACMCu/8CHnVzZXItMDAwNDLnmoRYaWFvbWkgMTcgUHJvIE1heCYAJgUEIOC5XA==";

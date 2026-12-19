@@ -11,8 +11,8 @@ public sealed class RealtekBackend : IVendorBackend
     public RadioVendor Vendor => RadioVendor.Realtek;
     public string VendorId => "10EC";
     /// <summary>TP-Link sells the RTL8832CU (C8852C die) under its own USB VID.</summary>
-    public IReadOnlyList<string> UsbVendorIds { get; } = ["2357"];
-    public IReadOnlyList<IChipModule> Chips { get; } = [new Rtl8852Chip(), new Rtl8852UsbChip(), new Rtw89Chip()];
+    public IReadOnlyList<string> UsbVendorIds { get; } = ["2357", "0BDA"];
+    public IReadOnlyList<IChipModule> Chips { get; } = [new Rtl8852Chip(), new Rtl8852UsbChip(), new Rtl8821UsbChip(), new Rtw89Chip()];
 
     public IReadOnlyList<string> BuildArgs(IChipModule chip, RadioStart s)
     {
@@ -47,6 +47,29 @@ public sealed class Rtl8852UsbChip : IChipModule
     /// <summary>USB has no register BAR: the radio finds the adapter by its ID, in lower-case hex.</summary>
     public IEnumerable<string> ChipArgs(RadioStart s) =>
         ["--usb", $"{s.Profile.VendorId}:{s.Profile.DeviceId}".ToLowerInvariant()];
+}
+
+/// <summary>RTL8821CU (USB, 0BDA:C820, Jaguar2 C8821C): the same devourer radio over WinUSB,
+/// 1T1R (SingleStream: awdld must announce one spatial stream). 5 GHz runs 40 MHz at HT MCS7/40
+/// (measured about twice the 20 MHz rate); 2.4 GHz stays 20 MHz with the radio's default MCS7/20.
+/// No HE80, so it supports no experimental option.</summary>
+public sealed class Rtl8821UsbChip : IChipModule
+{
+    public ChipKind Kind => ChipKind.Rtl8821Usb;
+    public RadioVendor Vendor => RadioVendor.Realtek;
+    public string ExeName => "nekodrop-radio-rtl.exe";
+    // winawdl_radio exits once awdld drops the pipe, after StopRxLoop() and the TX URB quiesce.
+    public ChipTraits Traits { get; } = new() { Stop = RadioStop.ExitsOnPipeClose, SingleStream = true };
+    public RadioOptions Supported(AdapterProfile profile) => RadioOptions.None;
+    public RadioStart Adapt(RadioStart s) => s with { Width = s.Channel > 14 ? 40 : 20 };
+    /// <summary>USB has no register BAR: the radio finds the adapter by its ID, in lower-case hex.
+    /// The USB radio's "auto" rate is HT MCS7/20, so a 40 MHz start names MCS7/40 itself.</summary>
+    public IEnumerable<string> ChipArgs(RadioStart s)
+    {
+        var args = new List<string> { "--usb", $"{s.Profile.VendorId}:{s.Profile.DeviceId}".ToLowerInvariant() };
+        if (s.Channel > 14) args.AddRange(["--data-rate", "MCS7/40"]);
+        return args;
+    }
 }
 
 /// <summary>RTL8922AE (rtw89radio/): takes --country when known.</summary>

@@ -4,8 +4,10 @@
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
+use tokio::sync::broadcast;
 
 pub const GROUP: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
 pub const PORT: u16 = 5353;
@@ -18,6 +20,7 @@ const TYPE_SRV: u16 = 33;
 const TYPE_NSEC: u16 = 47;
 const CLASS_IN: u16 = 1;
 const CACHE_FLUSH: u16 = 0x8000;
+const QU_BIT: u16 = 0x8000;
 const FLAG_RESPONSE: u16 = 0x8000;
 const RESPONSE_FLAGS: u16 = 0x8400;
 const TTL_SERVICE: u32 = 4500;
@@ -31,6 +34,13 @@ const MAX_NAME_STEPS: usize = 128;
 /// Synthesized NSEC: window 0, only AAAA exists.
 const HOST_TYPES: [u8; 6] = [0, 4, 0, 0, 0, 0x08];
 pub const QUERY_PERIOD: Duration = Duration::from_millis(500);
+
+// Keep draining all three sockets and servicing timers every 500 ms. Only
+// unsolicited queries slow down during bulk I/O; never delay the first one.
+fn next_query(elapsed: Option<Duration>, bulk: bool) -> Duration {
+    let period = if bulk { QUERY_PERIOD * 4 } else { QUERY_PERIOD };
+    elapsed.map_or(Duration::ZERO, |age| period.saturating_sub(age))
+}
 
 pub fn encode_name(name: &str, out: &mut Vec<u8>) {
     for label in name.trim_end_matches('.').split('.') {
@@ -100,7 +110,11 @@ pub fn questions(p: &[u8]) -> (HashSet<(String, u16)>, bool) {
     parse().unwrap_or_default()
 }
 
-pub fn query(qs: &[(String, u16)]) -> Vec<u8> {
+fn is_response(p: &[u8]) -> bool {
+    be16(p, 2).is_some_and(|flags| flags & FLAG_RESPONSE != 0)
+}
+
+fn build_query(qs: &[(String, u16)], qclass: u16) -> Vec<u8> {
     let mut out = Vec::with_capacity(64);
     out.extend_from_slice(&[0, 0, 0, 0]);
     out.extend_from_slice(&(qs.len() as u16).to_be_bytes());
@@ -108,9 +122,34 @@ pub fn query(qs: &[(String, u16)]) -> Vec<u8> {
     for (name, rtype) in qs {
         encode_name(name, &mut out);
         out.extend_from_slice(&rtype.to_be_bytes());
-        out.extend_from_slice(&CLASS_IN.to_be_bytes());
+        out.extend_from_slice(&qclass.to_be_bytes());
     }
     out
+}
+
+pub fn query(qs: &[(String, u16)]) -> Vec<u8> {
+    build_query(qs, CLASS_IN)
+}
+
+/// RFC 6762 §5.4 unicast-response query (QU bit set). Apple AWDL responders
+/// answer QU queries with direct unicast replies while suppressing multicast
+/// replies to QM-only queries.
+pub fn query_qu(qs: &[(String, u16)]) -> Vec<u8> {
+    build_query(qs, CLASS_IN | QU_BIT)
+}
+
+type ForwardedResponse = (u32, Ipv6Addr, Vec<u8>);
+
+fn response_bus() -> &'static broadcast::Sender<ForwardedResponse> {
+    static BUS: OnceLock<broadcast::Sender<ForwardedResponse>> = OnceLock::new();
+    BUS.get_or_init(|| broadcast::channel(128).0)
+}
+
+fn forward_response(index: u32, src: Ipv6Addr, packet: &[u8]) {
+    let bus = response_bus();
+    if bus.receiver_count() > 0 {
+        let _ = bus.send((index, src, packet.to_vec()));
+    }
 }
 
 pub enum Value {
@@ -243,6 +282,10 @@ impl Instances {
     /// {address: port}, once per address, of those announced within `within`;
     /// the instance heard last stands for an address.
     pub fn devices(&self, within: Duration) -> HashMap<Ipv6Addr, u16> {
+        self.recent_devices(within).into_iter().map(|(a, (_, p))| (a, p)).collect()
+    }
+
+    pub(crate) fn recent_devices(&self, within: Duration) -> HashMap<Ipv6Addr, (Instant, u16)> {
         let now = Instant::now();
         let mut latest: HashMap<Ipv6Addr, (Instant, u16)> = HashMap::new();
         for name in &self.names {
@@ -259,7 +302,7 @@ impl Instances {
                 }
             }
         }
-        latest.into_iter().map(|(a, (_, p))| (a, p)).collect()
+        latest
     }
 }
 
@@ -374,8 +417,43 @@ pub fn open_socket(index: u32) -> std::io::Result<UdpSocket> {
     UdpSocket::from_std(s.into())
 }
 
+/// Private ephemeral-port IPv6 UDP socket for RFC 6762 §6.7 unicast replies,
+/// avoiding SO_REUSEPORT/SO_REUSEADDR hashing collisions with other UDP/5353 sockets.
+pub fn open_ephemeral_socket(index: u32) -> std::io::Result<UdpSocket> {
+    let s = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+    s.set_only_v6(true)?;
+    s.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)).into())?;
+    s.set_multicast_if_v6(index)?;
+    s.set_multicast_hops_v6(255)?;
+    s.set_unicast_hops_v6(255)?;
+    s.set_nonblocking(true)?;
+    UdpSocket::from_std(s.into())
+}
+
 fn group(index: u32) -> SocketAddr {
     SocketAddr::V6(SocketAddrV6::new(GROUP, PORT, 0, index))
+}
+
+/// Windows may expose an AWDL address before multicast membership works.
+/// Retry the initial join as well as later socket errors. Keep the TCP
+/// listener and active transfers intact; never restart the entire worker.
+pub(crate) async fn open_when_ready<T>(
+    stop: &mut tokio::sync::watch::Receiver<bool>,
+    mut open: impl FnMut() -> std::io::Result<T>,
+) -> Option<T> {
+    let mut delay = Duration::from_millis(250);
+    while !*stop.borrow() {
+        match open() {
+            Ok(value) => return Some(value),
+            Err(error) => log::warn!("mdns: initial join failed ({error}); retrying in {delay:?}"),
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            _ = stop.changed() => return None,
+        }
+        delay = (delay * 2).min(LINK_RETRY_MAX);
+    }
+    None
 }
 
 /// Keeps a Service announced on one interface until the stop signal.
@@ -386,16 +464,11 @@ pub async fn announce(
     mut service: Service,
     index: u32,
     mut stop: tokio::sync::watch::Receiver<bool>,
-    address: tokio::sync::watch::Receiver<Ipv6Addr>,
+    mut address: tokio::sync::watch::Receiver<Ipv6Addr>,
 ) {
+    let Some(mut sock) = open_when_ready(&mut stop, || open_socket(index)).await else { return };
+    service.address = *address.borrow_and_update();
     let mut address = Some(address);
-    let mut sock = match open_socket(index) {
-        Ok(s) => s,
-        Err(e) => {
-            log::warn!("mdns: cannot open the socket on interface {index}: {e}");
-            return;
-        }
-    };
     let mut announcement = service.response(true);
     let names = service.names();
     let host = service.host_name.to_lowercase();
@@ -465,6 +538,14 @@ pub async fn announce(
         };
         let SocketAddr::V6(src) = from else { continue };
         if src.scope_id() != index || *src.ip() == service.address {
+            continue;
+        }
+        if is_response(&buf[..n]) {
+            // When multiple UDP/5353 sockets share the port, unicast mDNS replies
+            // to port 5353 can land on the announcer socket; forward them so any
+            // in-process Browser does not miss peers answering QU queries.
+            link.works(index);
+            forward_response(index, *src.ip(), &buf[..n]);
             continue;
         }
         let (raw, any_qu) = questions(&buf[..n]);
@@ -600,15 +681,35 @@ impl LinkRetry {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueryMode {
+    Qu5353,
+    QuEphemeral,
+    Qm5353,
+}
+
+fn query_mode_for_step(step: u64, has_ephemeral: bool) -> QueryMode {
+    match step % 4 {
+        0 | 2 => QueryMode::Qu5353,
+        1 if has_ephemeral => QueryMode::QuEphemeral,
+        1 => QueryMode::Qu5353,
+        _ => QueryMode::Qm5353,
+    }
+}
+
 /// Asks one interface for a service type and keeps what answers.
 pub struct Browser {
     pub instances: Instances,
     index: u32,
     own: Option<Ipv6Addr>,
     sock: UdpSocket,
+    eph_sock: Option<UdpSocket>,
+    forwarded: broadcast::Receiver<ForwardedResponse>,
     last_asked: Option<Instant>,
+    query_step: u64,
     link: LinkRetry,
     buf: Vec<u8>,
+    eph_buf: Vec<u8>,
     pub heard: u64,
 }
 
@@ -619,9 +720,13 @@ impl Browser {
             index,
             own,
             sock: open_socket(index)?,
+            eph_sock: open_ephemeral_socket(index).ok(),
+            forwarded: response_bus().subscribe(),
             last_asked: None,
+            query_step: 0,
             link: LinkRetry::default(),
             buf: vec![0; MAX_PACKET],
+            eph_buf: vec![0; MAX_PACKET],
             heard: 0,
         })
     }
@@ -648,39 +753,114 @@ impl Browser {
     }
 
     pub async fn poll(&mut self) {
+        self.poll_during_transfer(false).await;
+    }
+
+    pub(crate) async fn poll_during_transfer(&mut self, bulk: bool) {
+        let was_paused = self.link.paused();
         if let Some(wait) = self.link.retry_socket(&mut self.sock, self.index, QUERY_PERIOD) {
             tokio::time::sleep(wait).await;
             return;
         }
-        if self.last_asked.is_none_or(|t| t.elapsed() >= QUERY_PERIOD) {
+        if was_paused {
+            self.eph_sock = open_ephemeral_socket(self.index).ok();
+        }
+        if next_query(self.last_asked.map(|t| t.elapsed()), bulk).is_zero() {
             self.last_asked = Some(Instant::now());
-            let q = query(&self.instances.questions());
-            match self.sock.send_to(&q, group(self.index)).await {
-                Ok(_) => self.link.works(self.index),
-                Err(e) => {
-                    if self.link.failure(&e, self.index, false) {
-                        return;
+            let qs = self.instances.questions();
+            let mode = query_mode_for_step(self.query_step, self.eph_sock.is_some());
+            self.query_step = self.query_step.wrapping_add(1);
+            let (packet, use_eph) = match mode {
+                QueryMode::Qu5353 => (query_qu(&qs), false),
+                QueryMode::QuEphemeral => (query_qu(&qs), true),
+                QueryMode::Qm5353 => (query(&qs), false),
+            };
+            // A failure on the optional port must not fault the shared
+            // browser and evict all the devices it can still reach on 5353.
+            let mut sent = false;
+            if let Some(eph) = self.eph_sock.as_ref().filter(|_| use_eph) {
+                match eph.send_to(&packet, group(self.index)).await {
+                    Ok(_) => sent = true,
+                    Err(e) => {
+                        log::warn!("mdns: optional query socket unavailable: {e}; using 5353");
+                        self.eph_sock = None;
                     }
-                    log::warn!("mdns: query failed: {e}");
+                }
+            }
+            if !sent {
+                match self.sock.send_to(&packet, group(self.index)).await {
+                    Ok(_) => self.link.works(self.index),
+                    Err(e) => {
+                        if self.link.failure(&e, self.index, false) {
+                            return;
+                        }
+                        log::warn!("mdns: query failed: {e}");
+                    }
                 }
             }
         }
-        match tokio::time::timeout(QUERY_PERIOD, self.sock.recv_from(&mut self.buf)).await {
-            Err(_) => {}
-            Ok(Err(e)) => {
+        let wait = next_query(self.last_asked.map(|t| t.elapsed()), bulk).min(QUERY_PERIOD);
+        enum RecvEvent {
+            Timeout,
+            Sock(std::io::Result<(usize, SocketAddr)>),
+            Eph(std::io::Result<(usize, SocketAddr)>),
+            Forwarded(Result<ForwardedResponse, broadcast::error::RecvError>),
+        }
+        let event = {
+            let sock = &self.sock;
+            let buf = &mut self.buf;
+            let eph_sock = self.eph_sock.as_ref();
+            let eph_buf = &mut self.eph_buf;
+            let forwarded = &mut self.forwarded;
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => RecvEvent::Timeout,
+                res = sock.recv_from(buf) => RecvEvent::Sock(res),
+                res = async {
+                    match eph_sock {
+                        Some(s) => s.recv_from(eph_buf).await,
+                        None => std::future::pending().await,
+                    }
+                } => RecvEvent::Eph(res),
+                res = forwarded.recv() => RecvEvent::Forwarded(res),
+            }
+        };
+        match event {
+            RecvEvent::Timeout => {}
+            RecvEvent::Sock(Err(e)) => {
                 if !self.link.failure(&e, self.index, false) {
                     log::warn!("mdns: receive failed: {e}");
                     tokio::time::sleep(MIN_REPLY_GAP).await;
                 }
             }
-            Ok(Ok((n, SocketAddr::V6(src)))) => {
+            RecvEvent::Sock(Ok((n, SocketAddr::V6(src)))) => {
                 self.link.works(self.index);
                 if src.scope_id() == self.index && Some(*src.ip()) != self.own {
                     let any = self.instances.feed(&self.buf[..n], *src.ip());
                     self.heard += any as u64;
                 }
             }
-            Ok(Ok(_)) => {}
+            RecvEvent::Sock(Ok(_)) => {}
+            RecvEvent::Eph(Err(e)) => {
+                log::warn!("mdns: optional response socket unavailable: {e}; using 5353");
+                self.eph_sock = None;
+            }
+            RecvEvent::Eph(Ok((n, SocketAddr::V6(src)))) => {
+                self.link.works(self.index);
+                if src.scope_id() == self.index && Some(*src.ip()) != self.own {
+                    let any = self.instances.feed(&self.eph_buf[..n], *src.ip());
+                    self.heard += any as u64;
+                }
+            }
+            RecvEvent::Eph(Ok(_)) => {}
+            RecvEvent::Forwarded(Ok((fwd_index, src_ip, packet))) => {
+                if fwd_index == self.index && Some(src_ip) != self.own {
+                    self.link.works(self.index);
+                    let any = self.instances.feed(&packet, src_ip);
+                    self.heard += any as u64;
+                }
+            }
+            RecvEvent::Forwarded(Err(broadcast::error::RecvError::Lagged(_)))
+            | RecvEvent::Forwarded(Err(broadcast::error::RecvError::Closed)) => {}
         }
     }
 }
@@ -702,6 +882,23 @@ mod tests {
         let left = i.devices(Duration::from_secs(60));
         assert_eq!(left.len(), 1);
         assert!(left.contains_key(&other));
+    }
+
+    #[tokio::test]
+    async fn initial_join_recovers_and_shutdown_cancels_backoff() {
+        let (tx, mut stop) = tokio::sync::watch::channel(false);
+        let mut tries = 0;
+        let result = open_when_ready(&mut stop, || {
+            tries += 1;
+            if tries == 1 { Err(std::io::Error::from_raw_os_error(10049)) } else { Ok(42) }
+        }).await;
+        assert_eq!(result, Some(42));
+        assert_eq!(tries, 2);
+        let cancelled = open_when_ready::<()>(&mut stop, || {
+            tx.send(true).unwrap();
+            Err(std::io::Error::from_raw_os_error(10049))
+        }).await;
+        assert!(cancelled.is_none());
     }
 
     #[test]
@@ -730,5 +927,56 @@ mod tests {
         let q = query(&inst.questions());
         let (qs, qu) = questions(&q);
         assert!(!qu && qs.contains(&("_airdrop._tcp.local".to_string(), TYPE_PTR)));
+    }
+
+    #[test]
+    fn bulk_queries_are_paced_without_delaying_initial_or_resumed_discovery() {
+        assert_eq!(next_query(None, true), Duration::ZERO);
+        assert_eq!(next_query(Some(QUERY_PERIOD), false), Duration::ZERO);
+        assert_eq!(next_query(Some(QUERY_PERIOD), true), Duration::from_millis(1500));
+        assert_eq!(next_query(Some(Duration::from_secs(2)), true), Duration::ZERO);
+    }
+
+    #[test]
+    fn qu_query_sets_unicast_bit_and_rotates_modes() {
+        let q = query_qu(&[("_airdrop._tcp.local".to_string(), TYPE_PTR)]);
+        assert!(!is_response(&q));
+        let (qs, qu) = questions(&q);
+        assert!(qu);
+        assert!(qs.contains(&("_airdrop._tcp.local".to_string(), TYPE_PTR)));
+
+        assert_eq!(query_mode_for_step(0, true), QueryMode::Qu5353);
+        assert_eq!(query_mode_for_step(1, true), QueryMode::QuEphemeral);
+        assert_eq!(query_mode_for_step(2, true), QueryMode::Qu5353);
+        assert_eq!(query_mode_for_step(3, true), QueryMode::Qm5353);
+        assert_eq!(query_mode_for_step(1, false), QueryMode::Qu5353);
+    }
+
+    #[test]
+    fn response_bus_forwards_unicast_response_and_legacy_qdcount_parses() {
+        let peer: Ipv6Addr = "fe80::200:5eff:fe00:5301".parse().unwrap();
+        let svc = Service::new("_airdrop._tcp.local", "abcdef123456", "peer.local", peer, 8770, "flags=1019");
+        let resp = svc.response(true);
+        assert!(is_response(&resp));
+
+        // Build an RFC 6762 §6.7 legacy unicast response containing qdcount=1.
+        let mut legacy = Vec::new();
+        legacy.extend_from_slice(&[0, 0]);
+        legacy.extend_from_slice(&RESPONSE_FLAGS.to_be_bytes());
+        legacy.extend_from_slice(&1u16.to_be_bytes()); // qdcount = 1
+        legacy.extend_from_slice(&resp[6..12]); // an/ns/ar counts
+        encode_name("_airdrop._tcp.local", &mut legacy);
+        legacy.extend_from_slice(&TYPE_PTR.to_be_bytes());
+        legacy.extend_from_slice(&(CLASS_IN | QU_BIT).to_be_bytes());
+        legacy.extend_from_slice(&resp[12..]);
+
+        let mut rx = response_bus().subscribe();
+        forward_response(42, peer, &legacy);
+        let (idx, src, pkt) = rx.try_recv().expect("forwarded response");
+        assert_eq!(idx, 42);
+        assert_eq!(src, peer);
+        let mut inst = Instances::new("_airdrop._tcp.local");
+        assert!(inst.feed(&pkt, src));
+        assert_eq!(inst.devices(Duration::from_secs(20)).get(&peer), Some(&8770));
     }
 }

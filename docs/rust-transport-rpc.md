@@ -39,6 +39,36 @@ Track `protocol.event` frames by protocol and `data.id` for the final outcome.
 {"id":2,"method":"protocol.look","params":{"protocol":"localsend","on":true}}
 ```
 
+## Keeping an AirDrop selection
+
+On an AirDrop `peer` event, keep `data.id` for roster updates. Capture
+`data.targetId` when the user selects the receiver, before preparing a preview
+or queueing work. Pass that opaque value unchanged as `params.peer` for files
+or links. For example, given a selected event with the handle below:
+
+```json
+{"id":3,"method":"transfer.send","params":{"protocol":"airdrop","id":"send-1","peer":"airdrop:90dce044-66e6-4e9a-a9fd-a3267cc93ba9","files":["C:\\Share\\photo.jpg"]}}
+```
+
+Discard the handle on `peer_gone`, discovery stop or worker restart. A stale
+handle fails with `gone`. Every connection must present the same leaf certificate
+as discovery before the engine sends file metadata, a preview or a URL.
+A mismatch fails with `receiver_changed`. Restart discovery and ask the user
+to select again. Never substitute a display name or a saved network address.
+
+A new port at the same address retires the old handle before a fresh
+`/Discover`. If two addresses present the same leaf certificate, the latest
+mDNS announcement wins. A `peer_gone` with `superseded: true` lets a client
+remove the old idle row immediately. Use the new event for future selections.
+A pending send can follow a new endpoint with the original certificate before
+acceptance. No name-based retry is performed.
+
+Legacy callers can still pass `data.id`, which selects the current peer at
+dispatch time. Older workers omit `targetId`. If preserving a prior selection
+is required, stop when it is missing. The handle protects continuity after
+selection. It cannot verify who owns the device, distinguish devices sharing
+the same certificate and key, or identify a receiver across sessions.
+
 ## Events and recovery
 
 - `protocol.started` indicates the worker process and its command pipe are available.

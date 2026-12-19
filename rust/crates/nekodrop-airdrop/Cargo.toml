@@ -21,6 +21,7 @@ tokio = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rustls-pemfile = "2"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 rand = "0.8"
 plist = "1"

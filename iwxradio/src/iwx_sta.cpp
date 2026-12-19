@@ -460,10 +460,11 @@ bool IwxDevice::sta_associated(uint16_t aid, uint8_t dtim_period) {
       if (!err && late_listener()) _sta_assoc = true;
     }
     if (!err) err = mld_sta_cfg_ap(true);
-    if (!err && (ax203_card() || late_listener())) {
-      /* AX203 / BE200 / BE201: power save for the station: the firmware dozes
+    if (!err && (ax203_card() || late_listener() || _card.ma)) {
+      /* AX203 / BE200 / BE201 / Ma: power save for the station: the firmware dozes
        * between the access point's beacons instead of dwelling on its channel,
-       * which otherwise cuts AWDL bursts in Concurrent mode. */
+       * which otherwise cuts AWDL bursts in Concurrent mode. Device-level power
+       * save (IWX_POWER_TABLE_CMD) is also required for sta_pause() PM yield. */
       iwx_mac_power_cmd pm{};
       pm.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
       pm.flags = htole16(IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK |
@@ -574,10 +575,11 @@ bool IwxDevice::sta_pause(bool pause) {
   if (pause == _sta_paused) return true;
   if (!use_mld() || !_sta_assoc || !_sta_link_added || _fw_error) return false;
   if (!nic_lock()) return false;
-  if (late_listener()) {
-    /* FM radio (BE200/BE201): cycling LINK_CONFIG triggers the firmware rejoin
-     * crash (docs/BE200.md). Instead, mute host TX and tighten MAC Power Save
-     * timeouts to 0 during active AWDL transfers, then restore on resume. */
+  if (late_listener() || _card.ma) {
+    /* FM radio (BE200/BE201) and Ma: cycling LINK_CONFIG can upset the
+     * firmware/rejoin path (docs/BE200.md; Ma keeps its listener active).
+     * Instead, mute host TX and tighten MAC Power Save timeouts to 0 during
+     * active AWDL transfers, then restore on resume. */
     int err = 0;
     if (pause) {
       /* Do NOT call IWX_TXPATH_FLUSH here: LINK_CONFIG stays active on FM
@@ -1122,7 +1124,7 @@ void IwxDevice::sta_leave() {
         if (const int e = disable_queue(IWX_STATION_ID, 0))
           _log("station: MLD could not disable TX agg queue (" + std::to_string(e) + ")");
       }
-      if (_sta_sta_added && !_fw_error && (ax203_card() || late_listener())) {
+      if (_sta_sta_added && !_fw_error && (ax203_card() || late_listener() || _card.ma)) {
         /* Back to continuous awake before the station goes. */
         iwx_device_power_cmd pw{};
         pw.flags = 0;
@@ -1280,6 +1282,14 @@ void IwxDevice::sta_leave() {
   _sta_aggq.queued = 0;
 }
 
+bool IwxDevice::sta_fw_ba() const {
+  // Discrete AX210 (Ty): TLC owns ADDBA. The 128-entry DMA fallback
+  // accepted the exchange on air but never produced a TX BA notification.
+  return _sta_tlc && gen3() && !use_mld() &&
+         cards::ty_tx_ba_offload(_hw_rev, _sta_aggq.count, _fw.has_capa(IWX_UCODE_TLV_CAPA_TLC_OFFLOAD),
+                                 cmd_version(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD));
+}
+
 bool IwxDevice::sta_tx_agg_setup() {
   if (!_sta_sta_added || !_sta_assoc || !_sta_aggq.count || _fw_error) return false;
   if (_sta_agg_queue_enabled) return true;
@@ -1339,7 +1349,7 @@ bool IwxDevice::sta_tx_agg_flush() {
 }
 
 int IwxDevice::sta_transmit_agg(const uint8_t *frame, size_t len, bool encrypt, bool kick) {
-  if (!_sta_agg_queue_enabled || !_sta_agg_active || _fw_error) return -1;
+  if (!sta_tx_agg_ready() || _fw_error) return -1;
   TxRate rate;
   if (_sta_tlc) {
     rate.kind = TxRate::Auto;
@@ -1356,7 +1366,7 @@ int IwxDevice::sta_transmit_agg(const uint8_t *frame, size_t len, bool encrypt, 
 }
 
 void IwxDevice::sta_kick_tx_agg() {
-  if (!_sta_agg_queue_enabled || !_sta_agg_active || _fw_error) return;
+  if (!sta_tx_agg_ready() || _fw_error) return;
   plat_fence();
   wr(IWX_HBUS_TARG_WRPTR, (_sta_aggq.qid << 16) | _sta_aggq.cur);
 }

@@ -7,6 +7,7 @@
         PreviewDragOver="Window_PreviewDragOver" PreviewDragLeave="Window_PreviewDragLeave" PreviewDrop="Window_PreviewDrop"
         Foreground="{DynamicResource Text}" FontFamily="{DynamicResource UiFont}" FontSize="13">
   <Window.Resources>
+    <BooleanToVisibilityConverter x:Key="SortVisibility"/>
     <!-- A setting: title and an optional line below on the left, its control on the right -->
     <Style x:Key="Row" TargetType="DockPanel">
       <Setter Property="LastChildFill" Value="True"/>
@@ -88,6 +89,18 @@
                 <TextBlock Text="{local:T set.folder}" Style="{StaticResource T13S}"/>
                 <TextBlock x:Name="FolderText" FontSize="12" Foreground="{DynamicResource Text2}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
               </StackPanel>
+            </DockPanel>
+          </Border>
+          <Border Style="{StaticResource CardPad}">
+            <DockPanel>
+              <CheckBox x:Name="SortReceivedFilesBox" DockPanel.Dock="Right" Style="{DynamicResource WinToggle}" Margin="12,0,0,0"/>
+              <TextBlock Text="{local:T set.sortReceivedFiles}" Style="{StaticResource T13S}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+            </DockPanel>
+          </Border>
+          <Border Style="{StaticResource CardPad}" Visibility="{Binding IsChecked, ElementName=SortReceivedFilesBox, Converter={StaticResource SortVisibility}}">
+            <DockPanel>
+              <ComboBox x:Name="SortLanguageBox" DockPanel.Dock="Right" Style="{DynamicResource WinCombo}" MinWidth="130" VerticalAlignment="Center" Margin="12,0,0,0"/>
+              <TextBlock Text="{local:T set.sortFolderLanguage}" Style="{StaticResource T13S}" TextWrapping="Wrap" VerticalAlignment="Center"/>
             </DockPanel>
           </Border>
           <Border Style="{StaticResource CardPad}">

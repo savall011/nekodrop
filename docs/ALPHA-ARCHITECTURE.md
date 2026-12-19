@@ -1,5 +1,7 @@
 # alpha: architecture slimming plan / 架构精简计划
 
+> **Historical note / 历史文档说明**：这是 2026-12 早期（C# WPF 时代）的架构精简记录。自 `v3.3.0` / `v3.3.4` 稳定版起，客户端、服务与六大协议引擎已全面重构为 Rust + GPUI + `nekodrop-engine.exe`，当前最新架构请见 [ARCHITECTURE.zh-CN.md](ARCHITECTURE.zh-CN.md) / [ARCHITECTURE.md](ARCHITECTURE.md)。
+
 Branch `alpha` only. Nothing here ships in stable or preview releases until it
 has been tested on hardware and merged deliberately.
 

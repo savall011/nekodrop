@@ -59,9 +59,18 @@ impl Supervisor {
             return Err("unclean station radio shutdown".into());
         }
         let fresh = old.is_none();
-        let c = old
-            .or_else(|| self.hw.find(None))
-            .ok_or("no supported Wi-Fi card")?;
+        let c = match old.or_else(|| self.hw.find(None)) {
+            Some(c) => c,
+            None => {
+                // A power cycle while taken leaves a Realtek USB adapter in
+                // driver-CD mode with no vendor driver to switch it; eject it
+                // back to the Wi-Fi function before giving up.
+                if !card::switch_realtek_cd_mode() {
+                    return Err("no supported Wi-Fi card".into());
+                }
+                self.hw.find(None).ok_or("no supported Wi-Fi card")?
+            }
+        };
         let concurrent = {
             let mut s = self.lock();
             if s.rt.epoch != epoch {
@@ -94,6 +103,9 @@ impl Supervisor {
                 }
                 if concurrent {
                     s.rt.known.import_profiles(data.saved);
+                    if data.current_denied {
+                        s.note("Wi-Fi: Windows denied access to the current network (5); enable Location services in Settings > Privacy & security > Location");
+                    }
                     if wired {
                         s.note("Wi-Fi: a wired connection is up; not joining a saved network on its own");
                     } else if !s.rt.user_off && !s.rt.manual {
@@ -144,10 +156,10 @@ impl Supervisor {
                             .iter()
                             .any(|k| k.auto_connect && k.has_key())
                         {
-                            s.note("Wi-Fi: Windows Wi-Fi is not connected; scanning saved networks");
+                            s.note("Wi-Fi: no current network available; scanning saved networks");
                             s.rt.pending_scan = Some(String::new())
                         } else {
-                            s.note("Wi-Fi: Windows Wi-Fi is not connected; AirDrop runs without it");
+                            s.note("Wi-Fi: no current network available; AirDrop runs without it");
                         }
                     }
                 }
@@ -168,11 +180,15 @@ impl Supervisor {
                 None
             };
             s.ssid = n.as_ref().map(|n| n.ssid.clone()).unwrap_or_default();
-            (n, s.config.clone(), s.rt.generation)
+            (n, s.launch_config(), s.rt.generation)
         };
         let tap = net.as_ref().and_then(|_| self.hw.tap());
         if self.lock().rt.epoch != epoch {
             return Ok(());
+        }
+        if let Err(e) = self.hw.ensure_firmware(&c) {
+            self.log(&format!("firmware check failed: {e}"));
+            return Err(e);
         }
         if !(self.lock().rt.proxy_ready || (c.started && card::taken_by_our_proxy(&c))) {
             let inf = c.inf_path.rsplit(['\\', '/']).next().unwrap_or_default();
@@ -241,7 +257,7 @@ impl Supervisor {
             }
             s.rt.he = launch.awdl_he80_override.unwrap_or(cfg.high_throughput);
             s.channel = ch;
-            if s.rt.peer.is_some_and(|p| p.0 == ch) && s.config.pin_channel == 0 {
+            if s.rt.peer.is_some_and(|p| p.0 == ch) && s.effective_pin() == 0 {
                 s.config.peer_channel = ch
             }
             s.started_at = now;

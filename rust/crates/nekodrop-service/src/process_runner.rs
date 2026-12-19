@@ -19,6 +19,28 @@ use tokio::task::JoinHandle;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+// The service owns the only handle. Closing it (including on a service
+// crash) releases the radio and pipe without killing unrelated processes.
+#[cfg(windows)]
+fn daemon_job() -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::*;
+    unsafe {
+        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(raw);
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(job.as_raw_handle(), JobObjectExtendedLimitInformation,
+            std::ptr::addr_of!(limits).cast(), std::mem::size_of_val(&limits) as u32) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
 /// Timeout for probing `awdld.exe` CLI flags (`-H -M 1500 -Z` / `-a ... -Z`).
 pub const AWDLD_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Default graceful `"quit"` wait for non-MTK radios (Intel/RTW89).
@@ -354,6 +376,8 @@ pub fn probe_awdld_fixed_address(exe: &Path) -> bool {
 /// Spawns with `CREATE_NO_WINDOW` on Windows, piped `stdin`/`stdout`/`stderr`,
 /// background line-reader tasks feeding a caller callback, and orderly shutdown.
 pub struct DaemonChild {
+    #[cfg(windows)]
+    _job: std::os::windows::io::OwnedHandle,
     pid: Option<u32>,
     child: AsyncMutex<Child>,
     stdin: AsyncMutex<Option<ChildStdin>>,
@@ -385,7 +409,23 @@ impl DaemonChild {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
+        #[cfg(windows)]
+        let job = daemon_job()?;
         let mut child = cmd.spawn()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+            if let Some(handle) = child.raw_handle() {
+                if unsafe { AssignProcessToJobObject(job.as_raw_handle(), handle) } == 0 {
+                    let error = io::Error::last_os_error();
+                    if child.try_wait()?.is_none() {
+                        let _ = child.start_kill();
+                        return Err(io::Error::new(error.kind(), format!("daemon job: {error}")));
+                    }
+                }
+            }
+        }
         let pid = child.id();
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
@@ -414,6 +454,8 @@ impl DaemonChild {
         }
 
         Ok(Self {
+            #[cfg(windows)]
+            _job: job,
             pid,
             child: AsyncMutex::new(child),
             stdin: AsyncMutex::new(stdin),
@@ -683,6 +725,19 @@ mod tests {
         .unwrap();
         assert!(!probe_awdld_high_throughput(&lacks_bat));
         assert!(!probe_awdld_fixed_address(&lacks_bat));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn losing_job_handle_terminates_daemon_with_stdin_still_open() {
+        let daemon = DaemonChild::spawn(Path::new(r"C:\Windows\System32\cmd.exe"),
+            ["/d", "/c", "set /p line= & exit /b 42"], |_| {}).unwrap();
+        let mut child = daemon.child.lock().await;
+        assert!(tokio::time::timeout(Duration::from_millis(150), child.wait()).await.is_err());
+        drop(daemon._job);
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await.unwrap().unwrap();
+        // A job close can report exit code 0. Normal script exit is 42.
+        assert_ne!(status.code(), Some(42));
     }
 
     #[cfg(windows)]

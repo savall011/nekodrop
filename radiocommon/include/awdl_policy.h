@@ -487,6 +487,20 @@ inline size_t build_qos_data(const uint8_t *in, size_t length, uint8_t tid, uint
   return out.size();
 }
 
+/* Apple peers are QoS STAs and send every AWDL data frame as QoS Data: unicast
+ * on TID 0, multicast on TID 6. iPadOS 26.4 on Apple N1 drops plain Data, so a
+ * plain frame from awdld goes out the same way: unicast on the peer's QoS
+ * sequence `unicast_seq`, multicast keeping awdld's own sequence number. The
+ * new length, or 0 if `in` is not plain data. */
+inline size_t build_apple_qos_data(const uint8_t *in, size_t length, uint16_t unicast_seq,
+                                   std::vector<uint8_t> &out) {
+  if (length < 24) return 0;
+  const bool multicast = (in[4] & 1u) != 0;
+  const uint16_t seq =
+      multicast ? static_cast<uint16_t>((in[22] | (in[23] << 8)) >> 4) : unicast_seq;
+  return build_qos_data(in, length, static_cast<uint8_t>(multicast ? 6u : 0u), seq, out);
+}
+
 /* The A-MPDU path only while a bulk send runs: short exchanges such as a
  * connection's setup stay on the monitor queue, where the host resends a
  * frame lost while the peer is away (the firmware's aggregate queue does
@@ -564,6 +578,18 @@ constexpr uint64_t kBaTxNoBaFallbackFrames = 128;
 constexpr uint64_t kBaTxNoBaFallbackSingles = 64;
 inline bool ba_tx_stalled_as_singles(uint64_t frames, uint64_t notifs, uint64_t singles) {
   return notifs == 0 && frames >= kBaTxNoBaFallbackFrames && singles >= kBaTxNoBaFallbackSingles;
+}
+
+/* A TX Block Ack session kept between sends (cards.h, mld_agg_keep_session)
+ * has Block Acks from earlier sends, so the check above never fires on it.
+ * Each new send is checked on its own: once it has put this many frames in
+ * the A-MPDU queue, at least one must have been acked, or the peer has
+ * dropped its side of the session. */
+constexpr uint64_t kBaTxKeptCheckFrames = 256;
+enum class KeptSendCheck { Wait, Acked, Stalled };
+inline KeptSendCheck ba_tx_kept_send_check(uint64_t frames_since, uint64_t acked_since) {
+  if (acked_since) return KeptSendCheck::Acked;
+  return frames_since >= kBaTxKeptCheckFrames ? KeptSendCheck::Stalled : KeptSendCheck::Wait;
 }
 
 } // namespace awdl

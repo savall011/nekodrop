@@ -1283,8 +1283,8 @@ bool MtkDevice::mac_init(std::string &error) {
     hdr->alpha2[0] = static_cast<uint8_t>(_country.size() >= 2 ? _country[0] : 'U');
     hdr->alpha2[1] = static_cast<uint8_t>(_country.size() >= 2 ? _country[1] : 'S');
     hdr->bw_2g = 0; /* BW_20_40M */
-    hdr->bw_5g = (_chip_id == 0x7961) ? 2 : 3; /* MT7921: 80 MHz max; MT7922: 160 MHz */
-    hdr->bw_6g = (_chip_id == 0x7961) ? 0 : 3;
+    hdr->bw_5g = (_chip_id == 0x7961 || _chip_id == 0x7920) ? 2 : 3; /* MT7921/MT7920: 80 MHz max; MT7922: 160 MHz */
+    hdr->bw_6g = (_chip_id == 0x7961 || _chip_id == 0x7920) ? 0 : 3;
     hdr->n_2ch = static_cast<uint8_t>(sizeof(k2gChans));
     hdr->n_5ch = static_cast<uint8_t>(sizeof(k5gChans));
     hdr->n_6ch = 0;
@@ -1370,7 +1370,7 @@ bool MtkDevice::set_address(const uint8_t address[6]) {
     _pending_addba.fill(PendingAddba{});
     _pending_tx_addba.fill(PendingAddba{});
   }
-  if (is_mt7922() && had_mac && mac_changed) {
+  if ((is_mt7922() || _chip_id == 0x7920) && had_mac && mac_changed) {
     /* Deactivate previous BSS 0 + OMAC 0 before re-activating with the new MAC
      * (required for CONNECTION_INFRA_AP so firmware updates the hardware ACK MAC). */
 #pragma pack(push, 1)
@@ -1487,8 +1487,8 @@ bool MtkDevice::set_address(const uint8_t address[6]) {
   bss_req.omac_idx = 0;
   bss_req.hw_bss_idx = 0;
   bss_req.band_idx = 0;
-  bss_req.conn_type = is_mt7922() ? CONNECTION_INFRA_AP : CONNECTION_IBSS_ADHOC;
-  bss_req.conn_state = is_mt7922() ? 0u : CONN_STATE_CONNECT; /* 0 = BSS_CONN_STATE_ACTIVE */
+  bss_req.conn_type = (is_mt7922() || _chip_id == 0x7920) ? CONNECTION_INFRA_AP : CONNECTION_IBSS_ADHOC;
+  bss_req.conn_state = (is_mt7922() || _chip_id == 0x7920) ? 0u : CONN_STATE_CONNECT; /* 0 = BSS_CONN_STATE_ACTIVE */
   bss_req.wmm_idx = 0;
   static constexpr uint8_t kAwdlBssid[6] = {0x00, 0x25, 0x00, 0xff, 0x94, 0x73};
   std::memcpy(bss_req.bssid, kAwdlBssid, 6);
@@ -1503,13 +1503,13 @@ bool MtkDevice::set_address(const uint8_t address[6]) {
   bss_req.qos = 1;
 
   if (!mcu_send_uni(MCU_UNI_CMD_BSS_INFO_UPDATE, &bss_req,
-                    is_mt7922() ? sizeof(bss_req) : (sizeof(bss_req) - 8u), true)) {
+                    (is_mt7922() || _chip_id == 0x7920) ? sizeof(bss_req) : (sizeof(bss_req) - 8u), true)) {
     log("WARNING: BSS_INFO_UPDATE failed");
     return false;
   }
 
-  /* UNI_BSS_INFO_RLM (20 B): publish operating channel, 80 MHz center, and 2x2 streams (MT7922). */
-  if (is_mt7922()) {
+  /* UNI_BSS_INFO_RLM (20 B): publish operating channel, 80 MHz center, and 2x2 streams (MT7922/MT7920). */
+  if (is_mt7922() || _chip_id == 0x7920) {
 #pragma pack(push, 1)
     struct BssRlmReq {
       uint8_t bss_idx;
@@ -2108,7 +2108,7 @@ bool MtkDevice::mcu_register_peer(uint8_t wcid, const uint8_t mac[6]) {
 
   req.basic_tag = STA_REC_BASIC;
   req.basic_len = 20;
-  req.conn_type = is_mt7922() ? CONNECTION_INFRA_STA : CONNECTION_IBSS_ADHOC;
+  req.conn_type = (is_mt7922() || _chip_id == 0x7920) ? CONNECTION_INFRA_STA : CONNECTION_IBSS_ADHOC;
   req.conn_state = CONN_STATE_PORT_SECURE;
   req.qos = 1;
   req.aid = wcid;
@@ -2979,7 +2979,7 @@ bool MtkDevice::transmit(const uint8_t *frame, size_t len, const TxParams &param
   bool use_tx_ba = false;
   bool use_fw_ra = false;
   if (is_qos_data && !multicast && !no_ack) {
-    if (is_mt7922()) {
+    if (is_mt7922() || _chip_id == 0x7920) {
       /* Firmware RA (HE80/VHT80 2SS) once the peer agreed to a Block Ack session. */
       const int peer_wcid = find_peer_wcid(frame + 4);
       if (peer_wcid > 0 && _peers[peer_wcid].tx_ba_active[tid]) {
@@ -3001,7 +3001,7 @@ bool MtkDevice::transmit(const uint8_t *frame, size_t len, const TxParams &param
 
   /* Pace TX BA frames to kTxBaTokenSlots in-flight tokens with dedicated DMA payload pages
    * so high-rate SHM bursts never overwrite in-flight A-MPDU payloads. */
-  const bool paced = use_tx_ba && is_mt7922();
+  const bool paced = use_tx_ba && (is_mt7922() || _chip_id == 0x7920);
   size_t ba_slot = 0;
   uint16_t token = 0;
   if (paced) {
@@ -3070,7 +3070,7 @@ bool MtkDevice::transmit(const uint8_t *frame, size_t len, const TxParams &param
   }
   txwi[7] = field_prep(MT_TXD7_TYPE, fc_type) |
             field_prep(MT_TXD7_SUB_TYPE, fc_stype) |
-            field_prep(MT_TXD7_SPE_IDX, (use_fw_ra && is_mt7922()) ? 0u : 24u);
+            field_prep(MT_TXD7_SPE_IDX, (use_fw_ra && (is_mt7922() || _chip_id == 0x7920)) ? 0u : 24u);
 
   auto *txp = reinterpret_cast<MtkHwTxp *>(_tx_data.txwi[idx].va + MT_TXD_SIZE);
   txp->msdu_id[0] = static_cast<uint16_t>(token | MT_MSDU_ID_VALID);

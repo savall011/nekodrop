@@ -403,7 +403,7 @@ pub fn client_config() -> Arc<ClientConfig> {
         .with_safe_default_protocol_versions()
         .expect("protocol versions")
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAny));
+        .with_custom_certificate_verifier(Arc::new(AirDropVerifier));
     if let Some((certs, key)) = apple().and_then(|a| a.chain()) {
         match b.clone().with_client_auth_cert(certs, key) {
             Ok(c) => return Arc::new(c),
@@ -413,25 +413,83 @@ pub fn client_config() -> Arc<ClientConfig> {
     Arc::new(b.with_no_client_auth())
 }
 
-/// Receivers present self-signed certificates; nothing vouches for them, so
-/// none is checked (as the AirDrop protocol itself does for Everyone).
+/// Allow self-signed receivers, but require proof of possession of the key.
+/// The sender compares the leaf with the one seen during discovery.
 #[derive(Debug)]
-struct AcceptAny;
+struct AirDropVerifier;
 
-impl ServerCertVerifier for AcceptAny {
+impl ServerCertVerifier for AirDropVerifier {
     fn verify_server_cert(&self, _: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
         Ok(ServerCertVerified::assertion())
     }
-    fn verify_tls12_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
+    fn verify_tls12_signature(&self, msg: &[u8], cert: &CertificateDer<'_>, sig: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        let standard = rustls::crypto::verify_tls12_signature(msg, cert, sig, &provider().signature_verification_algorithms);
+        match standard {
+            Ok(valid) => Ok(valid),
+            Err(error) => verify_legacy_rsa_signature(msg, cert, sig.scheme, sig.signature(), false).ok_or(error),
+        }
     }
-    fn verify_tls13_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
+    fn verify_tls13_signature(&self, msg: &[u8], cert: &CertificateDer<'_>, sig: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        let standard = rustls::crypto::verify_tls13_signature(msg, cert, sig, &provider().signature_verification_algorithms);
+        match standard {
+            Ok(valid) => Ok(valid),
+            Err(error) => verify_legacy_rsa_signature(msg, cert, sig.scheme, sig.signature(), true).ok_or(error),
+        }
     }
     #[allow(deprecated)]
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         rustls::crypto::ring::default_provider().signature_verification_algorithms.supported_schemes()
     }
+}
+
+/// Some receivers (iPhone 7 on iOS 15.8.3, #555) still send a self-signed
+/// certificate with a 1024-bit RSA key. The ring provider that rustls uses here
+/// only verifies RSA keys of 2048 bits and more, so the handshake signature of
+/// such a peer fails with BadSignature. Verify a 1024-bit RSA handshake
+/// signature with the rsa crate instead; the proof of possession is still
+/// checked. Every other key and scheme stays on rustls's own verification.
+fn verify_legacy_rsa_signature(
+    msg: &[u8],
+    cert: &CertificateDer<'_>,
+    scheme: SignatureScheme,
+    signature: &[u8],
+    tls13: bool,
+) -> Option<HandshakeSignatureValid> {
+    use rsa::pkcs8::DecodePublicKey;
+    use rsa::signature::Verifier;
+    use rsa::traits::PublicKeyParts;
+
+    let parsed = rustls::server::ParsedCertificate::try_from(cert).ok()?;
+    let spki = parsed.subject_public_key_info();
+    let key = rsa::PublicKey::from_public_key_der(spki.as_ref()).ok()?;
+    if key.size() != 128 {
+        return None; // only the 1024-bit RSA keys that rustls refuses
+    }
+    let valid = match scheme {
+        SignatureScheme::RSA_PSS_SHA256 => verify_pss::<rsa::sha2::Sha256>(&key, msg, signature),
+        SignatureScheme::RSA_PSS_SHA384 => verify_pss::<rsa::sha2::Sha384>(&key, msg, signature),
+        SignatureScheme::RSA_PSS_SHA512 => verify_pss::<rsa::sha2::Sha512>(&key, msg, signature),
+        SignatureScheme::RSA_PKCS1_SHA256 if !tls13 => rsa::pkcs1v15::Signature::try_from(signature)
+            .map(|signed| rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(key.clone()).verify(msg, &signed).is_ok())
+            .unwrap_or(false),
+        SignatureScheme::RSA_PKCS1_SHA384 if !tls13 => rsa::pkcs1v15::Signature::try_from(signature)
+            .map(|signed| rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha384>::new(key.clone()).verify(msg, &signed).is_ok())
+            .unwrap_or(false),
+        SignatureScheme::RSA_PKCS1_SHA512 if !tls13 => rsa::pkcs1v15::Signature::try_from(signature)
+            .map(|signed| rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha512>::new(key.clone()).verify(msg, &signed).is_ok())
+            .unwrap_or(false),
+        _ => false,
+    };
+    valid.then(HandshakeSignatureValid::assertion)
+}
+
+fn verify_pss<D>(key: &rsa::PublicKey, msg: &[u8], signature: &[u8]) -> bool
+where
+    D: rsa::sha2::digest::Digest + rsa::sha2::digest::FixedOutputReset,
+{
+    use rsa::signature::Verifier;
+    let Ok(signature) = rsa::pss::Signature::try_from(signature) else { return false; };
+    rsa::pss::VerifyingKey::<D>::new(key.clone()).verify(msg, &signature).is_ok()
 }
 
 #[cfg(test)]
@@ -450,5 +508,36 @@ mod tests {
         assert_eq!(certs1, certs2);
         assert!(server_config(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A self-signed 1024-bit RSA certificate like the one an iPhone on iOS 15
+    /// presents (#555), with CertificateVerify-shaped messages signed under
+    /// the RSA schemes it can choose. The fixture holds no private key.
+    #[test]
+    fn legacy_rsa_1024_handshake_signatures() {
+        const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rsa1024");
+        let message = std::fs::read(format!("{DIR}/message.bin")).unwrap();
+        let cert = CertificateDer::from(std::fs::read(format!("{DIR}/cert.der")).unwrap());
+
+        for (scheme, file, tls13) in [
+            (SignatureScheme::RSA_PSS_SHA256, "pss-sha256.sig", true),
+            (SignatureScheme::RSA_PSS_SHA384, "pss-sha384.sig", true),
+            (SignatureScheme::RSA_PKCS1_SHA256, "pkcs1-sha256.sig", false),
+            (SignatureScheme::RSA_PKCS1_SHA384, "pkcs1-sha384.sig", false),
+            (SignatureScheme::RSA_PKCS1_SHA512, "pkcs1-sha512.sig", false),
+        ] {
+            let signature = std::fs::read(format!("{DIR}/{file}")).unwrap();
+            assert!(verify_legacy_rsa_signature(&message, &cert, scheme, &signature, tls13).is_some(),
+                    "{scheme:?}: the signature should be accepted");
+
+            let mut changed = signature.clone();
+            changed[0] ^= 1;
+            assert!(verify_legacy_rsa_signature(&message, &cert, scheme, &changed, tls13).is_none(),
+                    "{scheme:?}: a changed signature must be refused");
+        }
+
+        let pkcs1 = std::fs::read(format!("{DIR}/pkcs1-sha256.sig")).unwrap();
+        assert!(verify_legacy_rsa_signature(&message, &cert, SignatureScheme::RSA_PKCS1_SHA256, &pkcs1, true).is_none(),
+                "TLS 1.3 does not use RSA PKCS#1 signatures");
     }
 }

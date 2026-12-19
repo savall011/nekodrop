@@ -1,75 +1,84 @@
 # How it works, status and building
 
-English · [简体中文](HOW-IT-WORKS.zh-CN.md) · [Back to README](readme/README.en.md)
+English · [简体中文](HOW-IT-WORKS.zh-CN.md) · [Back to README](readme/README.en.md) · [Architecture overview](ARCHITECTURE.md)
 
 ## How it works
 
 ```
- nekodrop.exe (tray app, your session) ──JSON pipe──► NekoDropService (SYSTEM)
-   │  AirDrop engine (Python)                         │ takes/gives back the card
-   │  notifications · context menu · send window      │ Wi-Fi manager, watchdogs
-   │                                                  ▼
+ nekodrop.exe (Rust + GPUI, user session) ──JSON pipe──► NekoDropService (nekodrop-engine.exe, SYSTEM)
+   │  nekodrop-engine.exe (unified Rust engines)           │ takes/hands back the card (Job-bound cleanup)
+   │    AirDrop · OPPO · Xiaomi · Quick Share · LocalSend  │ Wi-Fi manager, watchdogs
+   │  nekodrop-huaweishare.exe (separate process, GPL-3.0) │
+   │  nekodrop-plugin-host.exe (AppContainer sandbox)      ▼
    └── awdl0 (Wintun 8 MiB, IPv6) ◄── awdld (AWDL, OWL) ◄─SHM/pipe─ nekodrop-radio (user-mode driver)
                                                           ├ MAC 0: AWDL on channel 6/44/149
      "nekodrop" TAP adapter ◄── Ethernet bridge ◄─────────┤ MAC 1: station, joined to your router
-     (Windows' internet)                                  └ UMDF register proxy + user-mode DMA → Wi-Fi card
+     (Windows' internet)                                  └ UMDF register proxy / WinUSB → Wi-Fi card
 ```
 
-1. **Register proxy.** A tiny UMDF driver (`driver/regproxy`) binds to the card in place of its vendor's driver. It does nothing but map the card's registers and interrupts into one user-mode process. No kernel code of ours runs.
-2. **User-mode driver.** For Intel cards, `nekodrop-radio` (`iwxradio/`) is a port of the OpenBSD/itlwm `iwx` driver to user mode. It loads Intel's firmware through user-mode DMA (with 8 KiB RX buffers and lock-free 4+4 MiB SHM ring to `awdld`), then runs two MACs at once: one listens and injects AWDL frames, the other is a normal Wi-Fi station with WPA2 (4-way handshake, keys in firmware, rate control). The Realtek and MediaTek radios do the same job for their chips; the Wi-Fi station code is shared.
-3. **AWDL.** `awdld` (OWL, the Open Wireless Link) speaks Apple's AWDL protocol over the shared-memory / radio pipe and exposes the link as the IPv6 interface `awdl0` (8 MiB Wintun ring, fair-polled `ev_win.c`, TCP GRO, optional HE80 + MTU 1500).
-4. **AirDrop.** A Python engine speaks AirDrop over `awdl0`: mDNS discovery (with IPv6-only macOS replies), HTTPS on port `8771` (spare blocks `8772-8779`, `18771-18779`, `28771-28779`), streaming DVZip→CPIO extraction with 4 MiB async disk buffering, the `/Discover`, `/Ask` and `/Upload` flow, and the BLE beacon (with automatic post-transfer re-pulse).
-5. **Internet.** Frames from the station MAC are bridged to the TAP adapter "nekodrop". Windows treats it as Ethernet and gets an address by DHCP.
+1. **Register proxy / WinUSB.** For PCIe / CNVi cards, a tiny UMDF driver (`driver/regproxy`) binds to the adapter in place of its vendor driver and maps registers and interrupts into one user-mode process — no kernel code of ours runs. Supported USB adapters use WinUSB instead.
+2. **User-mode driver.** For Intel cards, `nekodrop-radio` (`iwxradio/`) is a user-mode port of OpenBSD/itlwm's `iwx` driver. It loads firmware via user-mode DMA (8 KiB RX buffers + lock-free 4+4 MiB SHM ring to `awdld`) and runs two MACs simultaneously: an AWDL listener/injector and a standard WPA2 Wi-Fi station (4-way handshake, firmware keys, rate control). MediaTek (`mtradio/`, `mtkradio/`) and Realtek (`devourer`, `rtw89radio/`) backends do the same for their chips, sharing the Wi-Fi station stack.
+3. **AWDL.** `awdld` (OWL, Open Wireless Link) speaks Apple's AWDL protocol over the SHM / radio pipe and exposes the link as the IPv6 interface `awdl0` (8 MiB Wintun ring, fair-polled `ev_win.c`, TCP GRO, optional high-throughput HE80 + MTU 1500).
+4. **Rust protocol engines.** `nekodrop-engine.exe` dispatches each protocol in its own process via launch arguments. The Rust AirDrop engine (`nekodrop-airdrop`) handles mDNS discovery (including IPv6-only macOS replies), HTTPS on port `8771` (spare blocks `8772-8779`, `18771-18779`, `28771-28779`), streaming DVZip→CPIO extraction with async disk buffering, certificate-bound target handles ([#507](../../../pull/507)), and BLE wake. LAN protocols (OPPO Share, Xiaomi Share, Quick Share, LocalSend) load only when enabled and release immediately when turned off; Huawei Share builds separately as `nekodrop-huaweishare.exe` due to its GPL-3.0 license.
+5. **Internet.** In Concurrent mode, Ethernet frames from the station MAC bridge to the "nekodrop" TAP adapter. Windows treats it as Ethernet and gets an IP via DHCP.
 
-Design notes: [docs/DESIGN.md](DESIGN.md) (driver, DMA, risks) · [docs/CLIENT.md](CLIENT.md) (service, client, modes) · [docs/TESTING.md](TESTING.md) (throughput test method).
+Further reading: [Architecture overview](ARCHITECTURE.md) · [Client and service](CLIENT.md) · [Low-level driver design notes](DESIGN.md) · [Throughput test method](TESTING.md).
 
-## Status
+## Status (as of `v3.4.0` Stable)
 
 | Part | State |
 |---|---|
-| User-mode Intel driver: firmware boot, monitor, inject, scan | ✅ works on AX201, AX200, AX210, AX211, AX411/AX1690i, 9560 (user reports for the last five) |
-| iPhone → Windows | ✅ works; up to **50.81 MiB/s (53.28 MB/s)** net / **47.36 MiB/s** end-to-end on AX201 (`v2.2.9+`, 0 drops) |
-| Windows → iPhone | ✅ works; up to **50.55 MiB/s (53.00 MB/s)** on AX201 (`v2.2.9+`, 99.85% BA rate, 0 drops) |
-| Wi-Fi and AirDrop at the same time | ✅ works (WPA2, DHCP, DNS through the "nekodrop" adapter) |
-| Wi-Fi manager, saved networks, captive portal | ✅ |
-| Service, tray app, notifications, context menu, installer | ✅ |
-| Tray panel, radar, Share sheet, custom shortcut, live transfer speed | ✅ `v2.2.10` |
-| Contacts Only (Apple ID sign-in, log export, or Mac certificate) | ✅ experimental (`v2.1.0+`, `-27952` / 2FA retry & log export in `v2.2.9`) |
-| WPA3-only, OWE | 🧪 0.1.12, untested on hardware |
-| 802.1X (Enterprise) | ⏳ planned (eduroam PEAP setup documented in [#58](../../../pull/58)) |
-| AX200, AX210, AX211, AX411 / Killer AX1690i | ✅ two-way AirDrop in user reports ([#1](../../../issues/1), [#14](../../../issues/14), [#24](../../../issues/24), [#37](../../../issues/37)) |
-| 9560 on Qu | ✅ works in a user report ([#45](../../../issues/45)) |
-| 9560 on So, AX203 | 🧪 ported from upstream, no user report yet |
-| Realtek RTL8852CE | ✅ two-way AirDrop confirmed up to **~24.5 MB/s** ([#61](../../../issues/61)) |
-| MediaTek MT7902 | ✅ AirDrop both ways and Concurrent, tested by its author ([#34](../../../pull/34), [#47](../../../pull/47)) |
-| MediaTek MT7922 / MT7921 | 🧪 MT7922 tested on demand ([#40](../../../pull/40)); HE80 2SS, scan `FIF_BIT_CLR`, firmware RA & RX A-MSDU fixes in `v2.2.8`–`v2.2.9` ([#65](../../../pull/65), [#66](../../../issues/66)) |
-| Intel BE200 (Wi-Fi 7) | 🧪 experimental: Bz/MLD path with 4096 B ring alignment & dual-LMAC diagnostics in `v2.2.9` ([#53](../../../issues/53), [docs/BE200.md](BE200.md)) |
-| Windows 10 | ✅ two-way AirDrop confirmed in user reports on 0.1.16+ ([#18](../../../issues/18)) |
-| Kernel WiFiCx driver (`kdriver/`) | 🧊 shelved: experimental and **not installed** by the setup. See [docs/KERNEL.md](KERNEL.md) |
+| Native Rust + GPUI desktop client (zero .NET / zero WebView2) | ✅ Stable since `v3.3.4` (**~19 MB** installer, touch gestures, Fluent materials, live corner radius & font validation) |
+| Unified Rust protocol engine & on-demand firmware | ✅ `v3.3.0+`: all 6 built-in protocols in Rust; first install downloads only your card's firmware with SHA-256 verification |
+| Two-way AirDrop (iPhone / iPad / Mac ⇄ Windows) | ✅ Stable; up to **74.6 MB/s** measured with the Rust v3 engine (40+ MB/s verified on AX201 / MT7922 / MT7925) |
+| Six sharing protocols + rule-based relay | ✅ AirDrop, OPPO Share, Xiaomi Share, Quick Share, Huawei Share (experimental), LocalSend v2 + cross-ecosystem relay |
+| Contacts Only (Apple ID / Apple ID Plus / Mac cert) | ✅ Standard Apple ID sign-in, encrypted Mac key import, and optional Apple ID Plus security-key module (`v3.3.5+`) |
+| Concurrent Wi-Fi, saved networks, hidden SSID, captive portal | ✅ WPA/WPA2/transition & captive portal sign-in; built-in Clash TUN switching plugin |
+| Intel Wi-Fi 6 / 6E (AX200, AX201, AX203, AX210, AX211, AX411, 9560) | ✅ Widely tested for Concurrent & On-Demand (including Arrow Lake / Meteor Lake / Lunar Lake / Panther Lake CNVi) |
+| Intel Wi-Fi 7 (BE200, BE201, BE211) | 🧪 Experimental: BE200 on-demand A-MPDU ~**32 MB/s** TX; BE201 (`A840` / `7740` FM) and BE211 (Panther Lake, 24.6 MB/s TX / 23.8 MB/s RX) built in |
+| MediaTek (MT7902, MT7920, MT7921, MT7922/RZ616, MT7925/RZ717, MT7927) | ✅ MT7922 promoted to **Diamond** (47.8 MB/s Concurrent), MT7925 up to 52.5 MB/s peak; MT7920 5 GHz Concurrent; MT7921/MT7927 on-demand experimental |
+| Realtek PCIe & USB (RTL8852CE/BE, RTL8822CE, RTL8922AE, USB RTL8832CU/8821CU) | ✅ RTL8922AE 22–33 MB/s, RTL8852BE 32–40 MB/s, USB RTL8832CU promoted to **Gold**; RTL8822CE & USB RTL8821CU experimental on-demand |
+| LAN-share-only cards (e.g. Intel AC 3165) | ✅ `v3.3.5+`: keeps native Windows Wi-Fi driver intact for Xiaomi Share, LocalSend, etc. |
+| WPA3-only (SAE), OWE | 🧪 Experimental |
+| 802.1X Enterprise | ⏳ Not yet supported in Concurrent; falls back to On-Demand (eduroam PEAP notes in [#58](../../../pull/58)) |
+| Kernel WiFiCx driver (`kdriver/`) | 🧊 Shelved: **not installed** by setup; see [docs/KERNEL.md](KERNEL.md) |
+
+For the full hardware matrix, see [Card Compatibility](COMPATIBILITY.md) and [Hardware Cards](CARDS.md).
 
 ## Building from source
 
-Needs Visual Studio 2022 Build Tools (C++, Windows SDK, CMake, vcpkg), the .NET 8 SDK and Git. Inno Setup 6 is optional (without it you get a zip). No WDK install is needed: the NuGet package is used.
+Requires the **Rust toolchain** (`rustup` / `cargo`), **Visual Studio 2022 Build Tools** (C++, Windows SDK, CMake, vcpkg), and **Git**. Inno Setup 6 is optional (without it you get a zip). No WDK installation is needed — the build script fetches the WDK NuGet package automatically. (.NET 8 SDK is only needed if building the legacy WPF rollback installer with `-ClientBackend wpf`.)
 
 ```powershell
 git clone https://github.com/zheznanohana/nekodrop.git
 cd nekodrop
-.\scripts\fetch-deps.ps1        # winawdl, devourer, ForbiddenItlwm (firmware), MinGW, WDK NuGet → third_party\
-.\scripts\build-installer.ps1   # everything → build\nekodrop-<version>-setup.exe
-.\scripts\build-radio.ps1       # just the Intel user-mode driver, plus its offline self-tests
-.\scripts\build-radio-rtl.ps1   # just the Realtek RTL8852CE radio (devourer), plus its offline unit tests
+.\scripts\fetch-deps.ps1        # fetch winawdl, devourer, firmware metadata, MinGW, WDK NuGet → third_party\
+.\scripts\build-installer.ps1   # full build (Rust + GPUI default) → build\nekodrop-<version>-setup.exe
+.\scripts\build-radio.ps1       # Intel user-mode driver + offline self-tests only
+.\scripts\build-radio-rtl.ps1   # Realtek radio (devourer) + offline unit tests only
 ```
 
-The AWDL daemon, the AirDrop engine and the Apple ID sign-in are built from upstream sources with nekodrop's patches applied first (`scripts/patch-awdl.py`, `scripts/patch-engine.py`, `scripts/patch-appleid.py`), and the build scripts run them for you. Built straight from winawdl without `patch-awdl.py`, awdld lacks `-H`/`-M`, so the service starts it without high throughput (HE80 and MTU 1500) and logs `awdld does not take -H/-M` ([#142](https://github.com/zheznanohana/nekodrop/issues/142)).
+Build the Rust client and engines directly:
 
-`awdld` also takes `-a <mac>`: the service derives this machine's AWDL address from the MachineGuid, the system volume serial and the boot time and passes it, so the address stays the same for one Windows boot — peers' neighbour and mDNS caches stay valid — and changes after a reboot, so the card cannot be followed for long ([#168](https://github.com/zheznanohana/nekodrop/pull/168)).
+```powershell
+cargo build --manifest-path rust/Cargo.toml --workspace --bins --locked
+```
+
+The AWDL daemon and Apple ID helper are compiled from upstream sources with nekodrop's patches applied first (`scripts/patch-awdl.py`, `scripts/patch-appleid.py`). If `awdld` is built from winawdl without `patch-awdl.py`, it lacks `-H`/`-M`, so the service starts it without high-throughput mode and logs `awdld does not take -H/-M` ([#142](../../../issues/142)).
+
+`awdld` also takes `-a <mac>`: the service derives a boot-scoped AWDL address from MachineGuid, the system volume serial, and boot time. The address stays stable within one Windows boot so peer neighbor and mDNS caches stay valid, and rotates after reboot so the adapter cannot be tracked long-term ([#168](../../../pull/168)).
 
 | Folder | What |
 |---|---|
-| `iwxradio/` | User-mode Intel driver (C++): firmware, AWDL monitor/inject, station, WPA2, UMAC scan |
-| `driver/regproxy/` | UMDF register-proxy driver |
-| `app/service/` | NekoDropService (C#): card ownership, radio supervision, Wi-Fi manager |
-| `app/client/` | Tray app (C# WPF): UI, notifications, AirDrop engine host |
-| `app/shellext/` | Windows 11 context-menu handler |
-| `installer/` | Inno Setup script, install/uninstall scripts, TAP setup |
+| `rust/crates/nekodrop-gpui/` | Desktop client (Rust + GPUI, Stable since `v3.3.4`): main panel, Settings, tray, notifications, themes |
+| `rust/crates/nekodrop-engine/` | Unified single-binary dispatcher for AirDrop, OPPO Share, Xiaomi Share, Quick Share, LocalSend, and the service |
+| `rust/crates/nekodrop-service/` | `NekoDropService` (Rust): card catalog, Concurrent/On-Demand custody, Wi-Fi manager, watchdogs |
+| `rust/crates/nekodrop-airdrop/` | Native Rust AirDrop engine (mDNS, HTTPS, streaming unpack, target pinning, BLE) |
+| `rust/crates/nekodrop-mta/`, `nekodrop-xiaomi/`, `nekodrop-quickshare/`, `nekodrop-localsend/`, `nekodrop-huaweishare/` | Rust engines for the five cross-ecosystem sharing protocols |
+| `rust/crates/nekodrop-plugin-host/`, `nekodrop-core/`, `nekodrop-transfer/` | AppContainer plugin host, core protocol router, and shared transfer/storage layer |
+| `iwxradio/`, `mtradio/`, `mtkradio/`, `rtw89radio/`, `radiocommon/` | Intel, MediaTek, and Realtek user-mode radio drivers (C / C++) |
+| `driver/regproxy/`, `driver/winusb/` | UMDF register-proxy driver and USB WinUSB setup |
+| `app/shellext/` | Windows 11 Explorer context-menu handler (MSIX sparse package `IExplorerCommand`) |
+| `app/service/`, `app/client/` | Legacy C# service and WPF client, kept for reference and not shipped since `v3.3.0`; translations and built-in themes are reused by the Rust client |
+| `installer/` | Inno Setup script, install/uninstall scripts, on-demand firmware fetcher, TAP setup, and diagnostic report (`report.ps1`) |
 | `kdriver/` | Shelved kernel WiFiCx driver (experimental, not shipped) |

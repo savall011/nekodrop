@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "awdl_peer_table.h"
+#include "awdl_policy.h"
 
 #include <array>
 #include <cassert>
@@ -242,12 +243,45 @@ void test_rx_stall_tracker_busy_vs_quiet_and_awdl_isolation() {
   assert(!busy.recovered_latched());
 }
 
+void test_plain_data_goes_out_as_apple_qos_data() {
+  /* awdld's plain Data: sequence 0x015, LLC/SNAP + AWDL header + payload. */
+  std::vector<uint8_t> plain(24 + 16, 0);
+  plain[0] = 0x08u;
+  const uint8_t peer[6] = {0x42, 0x11, 0x22, 0x33, 0x44, 0x55};
+  std::memcpy(plain.data() + 4, peer, 6);
+  plain[22] = 0x50u;
+  plain[23] = 0x01u;
+  for (size_t i = 24; i < plain.size(); ++i) plain[i] = static_cast<uint8_t>(i);
+  std::vector<uint8_t> out;
+
+  /* Unicast: TID 0 on the per-peer sequence, body unchanged. */
+  assert(awdl::build_apple_qos_data(plain.data(), plain.size(), 0x123, out) == plain.size() + 2);
+  assert(out[0] == 0x88u && out[1] == 0x00u);
+  assert(((out[22] | (out[23] << 8)) >> 4) == 0x123);
+  assert(out[24] == 0x00u && out[25] == 0x00u);
+  assert(std::memcmp(out.data() + 26, plain.data() + 24, plain.size() - 24) == 0);
+
+  /* Multicast (33:33:00:00:00:fb, mDNS): TID 6, awdld's sequence kept. */
+  const uint8_t mdns[6] = {0x33, 0x33, 0x00, 0x00, 0x00, 0xfb};
+  std::memcpy(plain.data() + 4, mdns, 6);
+  assert(awdl::build_apple_qos_data(plain.data(), plain.size(), 0x123, out) == plain.size() + 2);
+  assert(out[0] == 0x88u && out[24] == 0x06u && out[25] == 0x00u);
+  assert(((out[22] | (out[23] << 8)) >> 4) == 0x015);
+  assert(std::memcmp(out.data() + 4, mdns, 6) == 0);
+
+  /* Already QoS Data, or too short: left alone. */
+  plain[0] = 0x88u;
+  assert(awdl::build_apple_qos_data(plain.data(), plain.size(), 0x123, out) == 0);
+  assert(awdl::build_apple_qos_data(plain.data(), 20, 0x123, out) == 0);
+}
+
 } // namespace
 
 int main() {
   test_multipeer_isolation_and_eviction();
   test_addba_response_front_dedup_and_full_eviction();
   test_rx_stall_tracker_busy_vs_quiet_and_awdl_isolation();
+  test_plain_data_goes_out_as_apple_qos_data();
   std::puts("mtk_awdl_test: all tests passed");
   return 0;
 }

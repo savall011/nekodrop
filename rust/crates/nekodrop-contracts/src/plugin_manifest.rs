@@ -144,6 +144,19 @@ pub struct PluginSetting {
 }
 
 impl PluginSetting {
+    /// One parser for the editor, persisted values and the worker's config.
+    pub fn parse_stored(&self, raw: &str) -> Option<Value> {
+        setting_value(&self.kind, raw, self.min, self.max, self.max_length, &self.options)
+    }
+
+    pub fn resolved(&self, raw: Option<&str>) -> Option<Value> {
+        raw.and_then(|v| self.parse_stored(v)).or_else(|| self.default.clone())
+    }
+
+    pub fn display_value(value: &Value) -> String {
+        stored_value(value)
+    }
+
     /// The value types this client understands.
     pub const TYPES: &[&str] = &["switch", "text", "number", "choice", "folder", "secret"];
 }
@@ -668,7 +681,7 @@ impl PluginManifest {
     /// `"builtin": true`, use `@key` UI strings, have no entry, and use the
     /// `ui`/`account` kinds.
     pub fn parse(json: &str, builtin: bool) -> Result<Self, PluginManifestError> {
-        let root: Value = serde_json::from_str(json)?;
+        let root: Value = serde_json::from_str(json.trim_start_matches('\u{feff}'))?;
         let obj = root
             .as_object()
             .ok_or_else(|| bad("plugin.json must be an object"))?;
@@ -947,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_all_thirteen_builtin_manifests() {
+    fn parses_all_fourteen_builtin_manifests() {
         let dir = repo_root().join("app").join("client").join("modules");
         let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
             .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
@@ -956,7 +969,7 @@ mod tests {
             .filter(|path| path.is_file())
             .collect();
         paths.sort();
-        assert_eq!(paths.len(), 13, "expected 13 built-in manifests, got {paths:?}");
+        assert_eq!(paths.len(), 14, "expected 14 built-in manifests, got {paths:?}");
 
         for path in paths {
             let json = std::fs::read_to_string(&path)

@@ -8,9 +8,9 @@ nekodrop supports many cards the developers don't own, so **logs are the only wa
 
 Use any of these:
 
-- Start menu → **nekodrop - diagnostic report**
+- Click the bottom-left **`ⓘ` icon (About & updates)** in the main window → **Generate diagnostic report…** (uses the same save flow as the tray; click **Collect logs** next to it if you want the installed tool to gather the full runtime logs)
 - Right-click the tray icon → **Diagnostic report…**
-- **Diagnostic report** at the bottom of the main panel
+- Start menu → **nekodrop - diagnostic report**
 
 Windows asks for administrator rights; click Yes (logs and driver state are readable only by administrators).
 
@@ -18,12 +18,12 @@ When it finishes, **two files appear on your Desktop** and the report opens in N
 
 | File | Contents | What to do with it |
 |---|---|---|
-| `nekodrop-report-<time>.md` | Summary: nekodrop and Windows versions, card and driver, a step-by-step check of the last radio start, network and Bluetooth details, a timeline of device discovery, key log lines | **Already on your clipboard: paste it into the issue** |
+| `nekodrop-report-<time>.md` | Summary: nekodrop and Windows versions, card and driver, a step-by-step check of the last radio start, status of the AirDrop worker inside the unified `nekodrop-engine.exe` process, network and Bluetooth details, a timeline of device discovery, key log lines (since `v3.3.6`, stale logs from earlier runs are flagged separately from the current session, [#545](https://github.com/zheznanohana/nekodrop/issues/545)) | **Already on your clipboard: paste it into the issue** |
 | `nekodrop-logs-<time>.txt` | The full logs | **Drag it into the issue as an attachment** |
 
 ### Privacy in the report
 
-Wi-Fi names (SSIDs), MAC addresses, private IP addresses, your user name and computer name are replaced with placeholders like `<SSID-1>` and `<MAC-2>`. The report is made on your PC and nekodrop never uploads anything. **Look it over yourself before posting.**
+Wi-Fi names (SSIDs), MAC addresses, private IP addresses, your user name and computer name are replaced locally with placeholders like `<SSID-1>` and `<MAC-2>`. The report is generated on your PC and nekodrop **never uploads anything automatically**. **Look it over yourself before posting.**
 
 ### nekodrop isn't installed, or it's a very old version
 
@@ -39,7 +39,7 @@ It also works without nekodrop installed, to see your card model and whether it'
 
 1. Go to <https://github.com/zheznanohana/nekodrop/issues> and **search first** for the same problem. If it's there, add your report to that issue.
 2. Otherwise click **New issue → 问题反馈 / Bug report** and fill in the template:
-   - **Version**: shown in Settings → About & updates;
+   - **Version**: shown in bottom-left `ⓘ` → **About & updates** (which also has direct links to Issues, GitHub Wiki, and the QQ group);
    - **Wi-Fi card**: pick from the list, or "其他 / other";
    - **What happened**: what you did, what message you saw, what you expected. Be specific, e.g. "Concurrent mode, router on 5 GHz, iPhone 15 on iOS 18; iPhone → PC works, PC → iPhone stalls at 30%";
    - **Diagnostic report**: paste the report from the clipboard, then drag in `nekodrop-logs-*.txt`.
@@ -49,12 +49,13 @@ It also works without nekodrop installed, to see your card model and whether it'
 
 | Situation | How to get it |
 |---|---|
+| Transfers are unexpectedly slow (timing breakdown) | `%LOCALAPPDATA%\nekodrop\airdrop-speed.log` (records upload and peer-confirmation timings, plus redacted receive (RX) phase timings and throughput since `v3.3.1` — receive, finalize, response; no filenames, URLs, or device names are written) |
 | Apple ID sign-in fails | Settings → Accounts → **Export sign-in log…** (redacted) |
 | An OPPO / OnePlus / realme phone isn't found (OPPO Share) | Settings → Sharing & relay → **Scan & export BLE diagnostics…** (redacted) |
 | One-click restore failed | `C:\ProgramData\nekodrop\restore.log` |
 | Installation failed | `C:\ProgramData\nekodrop\install.log` |
 
-Normally the diagnostic report already includes the service, radio, transfer engine (including Bluetooth advertise/pause/resume events and third-party module logs), install and restore logs, so you don't need to hunt for them. Since v3.1.7, errors such as port conflicts also name the protocol that failed instead of attributing everything to AirDrop ([#481](https://github.com/zheznanohana/nekodrop/issues/481), [#489](https://github.com/zheznanohana/nekodrop/issues/489)).
+Normally the diagnostic report already includes the service, radio, unified transfer engine (`nekodrop-engine.exe`, including Bluetooth advertise/pause/resume events and third-party plugin host logs), install and restore logs, so you don't need to hunt for them. Since v3.1.7, errors such as port conflicts also name the protocol that failed instead of attributing everything to AirDrop ([#481](https://github.com/zheznanohana/nekodrop/issues/481), [#489](https://github.com/zheznanohana/nekodrop/issues/489)); since v3.3.6, the diagnostic script recognizes the AirDrop worker inside the unified `nekodrop-engine.exe` process and flags stale logs from prior runs ([#545](https://github.com/zheznanohana/nekodrop/issues/545)).
 
 ## What these two log lines mean
 

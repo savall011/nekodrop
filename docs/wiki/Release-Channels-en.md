@@ -6,40 +6,41 @@
 
 | Channel | What it is | Who it's for |
 |---|---|---|
-| **Stable** (marked Latest on GitHub) | A version that's been proven for a while and locked in. See the [latest stable release](https://github.com/zheznanohana/nekodrop/releases/latest) for the current one | People who just want it to work |
-| **Preview** (marked Pre-release on GitHub) | Built and released as fixes land: newest fixes and features, and possibly new problems | People waiting on a specific bug fix; people who want to help test |
+| **Stable** (marked Latest on GitHub) | Proven and locked release. Current Stable is **`v3.4.0`** (see [latest stable release](https://github.com/zheznanohana/nekodrop/releases/latest)) | People who just want it to work reliably |
+| **Preview** (marked Pre-release on GitHub) | Built as fixes and new features land (e.g. `v3.3.6`); brings the latest fixes and card support, occasionally with rough edges | People waiting on a specific fix, new Wi-Fi card support, or happy to help test |
 
-Many fixes appear in a preview first. If a developer says in an issue that a version fixes it and that version is still a preview, you need the preview channel to get it. The same goes for "since v3.1.x" in this wiki: anything newer than the current stable release needs a preview.
+Many bug fixes and hardware additions land in Preview first. If an issue says a fix is in a Preview build, keep **Include preview releases** turned on to get it right away.
 
-What changed in each version is in the [changelog](https://github.com/zheznanohana/nekodrop/blob/main/CHANGELOG.md); each heading says Stable / 稳定版 or Preview / 预览版.
+Every release's full notes are in the [changelog](https://github.com/zheznanohana/nekodrop/blob/main/CHANGELOG.md), labelled Stable or Preview.
 
-The GitHub Releases page keeps the latest 5 non-stable releases (previews and alphas/betas) and every stable release from v2.8.0 on (except withdrawn ones); older versions remain available as Git tags.
+GitHub Releases keeps the latest 5 non-stable releases (previews/betas) and every Stable release since `v2.8.0` (except withdrawn ones); older builds remain available as Git tags.
 
-## Choosing
+> **Need the legacy C# WPF client?** Starting with `v3.3.4`, Stable ships the native Rust + GPUI client (~19 MB). If you rely on legacy WPF XAML themes or the old UI, [`v3.2.0`](https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.0) remains downloadable on Releases.
 
-In **Settings → About & updates**:
+## Configuring updates in "About & Updates"
 
-- **Include preview releases**: **on by default**, so you get previews too. Turn it off to get stable releases only.
-- **Check for updates automatically**: on by default. Turn it off to stop automatic checks.
-- **Check now**: check once by hand.
-- **Update download source**: **Automatic** (GitHub first, then two mirrors in turn), **GitHub**, **Mirror 1** or **Mirror 2**. Pick a mirror if GitHub downloads are slow. Mirrors only carry the installer; the SHA-256 it's checked against always comes from GitHub.
-- **Delete the installer after installation**: on by default; removes the downloaded installer only after a successful install; it's kept after a failure or cancel so you can retry.
-- **After an update**: open the **Main panel**, or start in the **Tray** only.
+Click the **`ⓘ` About & Updates** icon at the bottom of the left rail and expand **Update settings**:
+
+- **Check for updates automatically**: on by default; turn off to disable background checks.
+- **Include preview releases**: on by default; turn off to stay on Stable releases only.
+- **Download source**: **Auto** (GitHub first, falling back to mirrors), **GitHub**, or **Mirror**. Pick a mirror if GitHub downloads are slow — mirrors only serve the installer, while the **SHA-256 verification hash always comes from GitHub**.
+- **Delete installer after installation**: on by default; deletes the downloaded file only after a successful install (kept if installation fails or is cancelled so you can retry).
+
+The page also puts **Check for updates**, **Release notes**, and direct links to the website, GitHub repo, Wiki, Issues, QQ group (`1137780084`), Telegram channel, License, and Credits in one place.
 
 ## How automatic updates work
 
-- About a minute after nekodrop starts it checks GitHub for a new version, then every 6 hours. It uses the Windows system proxy; if `api.github.com` is unreachable or rate-limited, it falls back to GitHub's web pages.
-- A new version shows a notification such as "Update available: v3.1.x" or "Preview available: v3.1.x".
-- Click **Update**: the installer downloads (showing its speed) → it's checked against the SHA-256 GitHub publishes → the installer runs (Windows asks for administrator rights).
-- **It never installs without you knowing.** Click **Later** and nothing is installed.
-- AirDrop restarts for a moment during the update; you don't need to uninstall the old version first.
+- nekodrop checks GitHub about one minute after startup and every 6 hours afterwards, using your Windows system proxy and falling back to GitHub web pages if `api.github.com` is blocked or rate-limited.
+- When a newer build is found, a notification appears. Clicking **Update** downloads the installer (in `v3.3.6+`, the cat icon animates fill progress as it downloads) → checks its SHA-256 against GitHub → launches the installer (Windows asks for administrator rights).
+- **It never installs silently without confirmation.** Click **Later** to skip.
+- Updating installs in place, keeping your settings, accounts, history, and plugins — no need to uninstall first. Upgrading from `v3.2.x` to `v3.3+` automatically cleans up leftover WPF files.
 
 ## When an automatic update fails
 
-- The download is slow or breaks off: set **Update download source** to Mirror 1 or Mirror 2 and try again.
-- "GitHub API rate-limited" or "automatic check failed": usually a proxy or shared network using up GitHub's quota. Try later, or click **Open Releases** and install by hand.
-- Manual update: download the new `nekodrop-<version>-setup.exe` from [Releases](https://github.com/zheznanohana/nekodrop/releases) and run it over the existing install.
+- **Slow or dropped download**: switch *Download source* under *Update settings* to a mirror and retry.
+- **GitHub API rate limit or check failed**: usually caused by a shared exit IP or proxy. Try again later, or download `nekodrop-<version>-setup.exe` manually from [Releases](https://github.com/zheznanohana/nekodrop/releases) and install over your existing copy.
+- **Firmware fetch error when upgrading to `v3.3+`**: `v3.3+` fetches only your detected card's Wi-Fi firmware on demand during setup; ensure internet access is working and retry.
 
 ## Installer signing
 
-Release installers are signed by [SignPath Foundation](https://signpath.org), with a test certificate until the real one arrives. Until then Windows SmartScreen may still warn; click **More info → Run anyway**. All binaries are built from the open-source repository. See the [code signing policy](https://github.com/zheznanohana/nekodrop/blob/main/docs/CODE-SIGNING.md).
+Release installers receive free code signing from [SignPath Foundation](https://signpath.org), currently using SignPath's test certificate until the production certificate is issued. Until then Windows SmartScreen may still warn — click **More info → Run anyway**. Every binary is built from the open-source repo; see the [code signing policy](https://github.com/zheznanohana/nekodrop/blob/main/docs/CODE-SIGNING.md).

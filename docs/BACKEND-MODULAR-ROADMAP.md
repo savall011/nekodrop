@@ -1,6 +1,6 @@
 # RFC: Backend Microkernel, Dual Plugin Protocol & Slimming Roadmap / 后端微内核化、双轨插件协议与架构瘦身路线
 
-> **Status / 状态**: RFC / Architecture Proposal (seeking maintainer review before any code refactoring begins; no code changes in this PR).
+> **Status / 状态**: Historical RFC (pre-v3.3 .NET era) / 历史提案。当前 `v3.3.4+` 已转向 Rust 工作区（`nekodrop-gpui` + 统一 `nekodrop-engine.exe` + `nekodrop-plugin-host.exe`），现行架构见 [ARCHITECTURE.md](ARCHITECTURE.md) / [ARCHITECTURE.zh-CN.md](ARCHITECTURE.zh-CN.md)。
 > **Follows**: [`ALPHA-ARCHITECTURE.md`](ALPHA-ARCHITECTURE.md) (Steps 6–7), [`PLUGINS.md`](PLUGINS.md), [`ADDING-A-CARD.md`](ADDING-A-CARD.md), and bugfix PR #423.
 
 ---

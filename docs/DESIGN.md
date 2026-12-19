@@ -1,5 +1,7 @@
 # 设计：在 Windows 上用户态驱动 Intel AX201 跑 AWDL
 
+> **说明**：这是最初将 Intel AX201 移植到 Windows 用户态驱动的底层设计笔记，其中寄存器代理、用户态 DMA 与固件启动流程至今仍是 `iwxradio/` 的基础。项目当前已扩展至 Intel / MediaTek / Realtek 多网卡与 Rust + GPUI 全套客户端/引擎，最新全景架构见 [ARCHITECTURE.zh-CN.md](ARCHITECTURE.zh-CN.md)。
+
 ## 1. 为什么能拼起来
 
 AirDrop 分四层：Wi-Fi 帧收发、AWDL 协议、BLE 唤醒、AirDrop 协议（mDNS + HTTPS）。

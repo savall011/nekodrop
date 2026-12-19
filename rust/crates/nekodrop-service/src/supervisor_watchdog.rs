@@ -116,7 +116,7 @@ impl SupervisorInner {
             age(now, self.started_at),
             age(now, self.last_data),
             self.rx_awdl > 0,
-            self.config.pin_channel,
+            self.effective_pin(),
         )
     }
     /// Looks after the card once Windows has woken; true when that queued work.
@@ -186,14 +186,22 @@ impl SupervisorInner {
             }
             return;
         }
-        if !radio
-            || self.state == RadioState::On && !awdl
-            || self.state == RadioState::Starting && age(now, self.started_at) > seconds(60)
-        {
+        // The RTL8821CU USB radio applies its PHY tables for ~50 s before it
+        // announces "ready on channel"; awdld only waits ~15 s for the radio's
+        // greeting, so it starts after the radio is ready, and the radio gets
+        // a longer startup budget than the faster PCIe cards.
+        let slow_start = self
+            .rt
+            .card
+            .as_ref()
+            .is_some_and(|c| c.profile.chip == crate::card_catalog::ChipKind::Rtl8821Usb);
+        let startup_timed_out = self.state == RadioState::Starting
+            && age(now, self.started_at) > if slow_start { seconds(180) } else { seconds(60) };
+        if !radio || self.state == RadioState::On && !awdl || startup_timed_out {
             self.fault(
                 if !radio {
                     "radio exited"
-                } else if !awdl {
+                } else if !awdl && !startup_timed_out {
                     "awdld exited"
                 } else {
                     "radio startup timed out"
@@ -236,7 +244,7 @@ impl SupervisorInner {
             self.stop();
             return;
         }
-        if self.config.pin_channel == 0 {
+        if self.effective_pin() == 0 {
             let passive = self.traits().passive_channel_fallback
                 && self.rt.passive.is_some_and(|t| age(now, t) >= seconds(30))
                 && self.channel > 14
@@ -340,7 +348,7 @@ impl Supervisor {
                 }
                 if let Some(ch @ (44 | 149)) = v["channel"].as_i64() {
                     let ch = ch as i32;
-                    if s.config.pin_channel == 0 && !s.rt.avoid5 {
+                    if s.effective_pin() == 0 && !s.rt.avoid5 {
                         if s.rt.peer.is_none_or(|p| p.0 != ch) {
                             s.rt.peer = Some((ch, now))
                         }
@@ -464,6 +472,7 @@ impl Supervisor {
                             && s.rt.wanted
                             && s.tx_stall.observe(*sub, *done, tx_failed.unwrap_or(0), now)
                         {
+                            s.stop_trial(now);
                             if ch > 14
                                 && s.config.ax201_sof_narrow_149.is_none()
                                 && s.rt.card.as_ref().is_some_and(|c| {
@@ -485,7 +494,7 @@ impl Supervisor {
                                 let next = AwdlChannelPolicy::tx_stall_channel(
                                     ch,
                                     s.config.start_channel,
-                                    s.config.pin_channel,
+                                    s.effective_pin(),
                                     again,
                                 );
                                 if next > 0 {
@@ -534,7 +543,35 @@ impl Supervisor {
         }
         parsed
     }
+    /// awdld found no IPv6 on awdl0: says why in the log, and starts again once mended (#504).
+    fn repair_awdl_ipv6(&self) {
+        let epoch = {
+            let mut s = self.lock();
+            if std::mem::replace(&mut s.rt.ipv6_checked, true) {
+                return;
+            }
+            s.rt.epoch
+        };
+        let (hw, inner) = (self.hw.clone(), self.inner.clone());
+        self.hw.background(Box::new(move || {
+            let state = hw.repair_awdl_ipv6();
+            let mut s = inner.lock().unwrap_or_else(|e| e.into_inner());
+            s.note(crate::awdl_ipv6::message(state));
+            if state == crate::awdl_ipv6::Ipv6::Repaired && s.rt.epoch == epoch {
+                s.relaunch()
+            }
+        }));
+    }
     pub fn tick(&self, now: Instant) {
+        {
+            let mut s = self.lock();
+            if let Some((_, until, _, _)) = s.trial {
+                if now >= until || s.state == RadioState::Error || s.rx_deaf.is_deaf()
+                    || !s.concurrent_fallback.is_empty() || s.config.card_off_bus {
+                    s.stop_trial(now);
+                }
+            }
+        }
         let _gate = self.worker.lock().unwrap_or_else(|e| e.into_inner());
         let before = self.snapshot();
         for output in self.hw.output() {
@@ -568,6 +605,8 @@ impl Supervisor {
             ));
             if output.radio {
                 self.ingest_radio_line(&output.line, now);
+            } else if crate::awdl_ipv6::is_missing(&output.line) {
+                self.repair_awdl_ipv6();
             }
         }
         let (need, check) = {
@@ -581,10 +620,21 @@ impl Supervisor {
         let mut awdl = need && self.hw.alive(false);
         let start = {
             let s = self.lock();
+            // RTL8821CU (USB) spends ~50 s applying PHY tables before it
+            // announces ready; awdld times out after ~15 s waiting for that
+            // greeting, so start it only once the radio is ready. Faster cards
+            // keep the 10 s head start they have always had.
+            let slow_start = s
+                .rt
+                .card
+                .as_ref()
+                .is_some_and(|c| c.profile.chip == crate::card_catalog::ChipKind::Rtl8821Usb);
             need && radio
                 && !awdl
                 && (s.state == RadioState::On
-                    || s.state == RadioState::Starting && age(now, s.started_at) >= seconds(10))
+                    || s.state == RadioState::Starting
+                        && age(now, s.started_at) >= seconds(10)
+                        && !slow_start)
                 && s.rt.switch.is_none()
                 && !s.rt.retained
                 && s.rt.retry_at.is_none()

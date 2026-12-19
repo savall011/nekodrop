@@ -2,7 +2,9 @@
 
 [English](ARCHITECTURE.md) · 简体中文 · [返回 README](../README.md) · [工作原理](HOW-IT-WORKS.zh-CN.md)
 
-这是 nekodrop `v3.1.11` 的**当前架构**。Windows 客户端负责交互，Rust 协议引擎负责收发，Rust 系统服务负责网卡。内置协议不依赖 Python，也不再启动旧引擎作为备用。
+这是 nekodrop `v3.3.4+`（稳定版起）的架构。客户端用 Rust + GPUI 编写，负责交互；Rust 协议引擎负责收发；Rust 系统服务负责网卡；无线驱动用 C / C++ 编写。
+
+3.2.x 及更早版本使用 C# WPF 客户端。它的源码保留在 `app/`，不再随新版安装包发布。
 
 ```mermaid
 flowchart TB
@@ -22,29 +24,31 @@ flowchart TB
         Sources["用户添加的来源<br/>任意模块仓库 / 目录仓库（未审核）"]
     end
 
-    subgraph Client["用户会话 · nekodrop.exe（C# WPF）"]
+    subgraph Client["用户会话 · nekodrop.exe（Rust · GPUI）"]
         direction TB
         UI["交互入口<br/>雷达 / 列表 / 网格 · 托盘 · 右键菜单 · 访达窗口 · 通知"]
         Modules["模块层（统一 plugin.json 格式）<br/>设置 → 插件：开关自带模块（modules.json）<br/>设置 → 商店：安装 · 更新 · 从文件安装 · 上传到商店"]
         Relay["跨生态规则中继<br/>按设备规则单向 / 双向转发"]
-        subgraph Engines["Rust 协议核心 · nekodrop-core / nekodrop-transfer"]
+        subgraph Engines["Rust 协议引擎 · 各自独立进程，按需启动"]
             direction LR
-            AirDropEng["AirDrop（Rust）<br/>mDNS · HTTPS 8771 · BLE 唤醒"]
-            subgraph Host["局域网协议 · 打开才加载，关掉即释放"]
+            AirDropEng["AirDrop（nekodrop-engine.exe）<br/>mDNS · HTTPS 8771 · BLE 唤醒"]
+            subgraph Host["局域网协议（nekodrop-engine.exe）· 打开才加载，关掉即释放"]
                 direction LR
-                MtaEng["OPPO 互传（Rust）<br/>BLE + 局域网"]
-                LsEng["LocalSend（Rust）<br/>mTLS · 53317"]
-                QsEng["Quick Share（Rust）<br/>mDNS · UKEY2"]
-                HwEng["华为分享（Rust）<br/>CoAP · DFile"]
+                MtaEng["OPPO 互传<br/>BLE + 局域网"]
+                LsEng["LocalSend<br/>mTLS · 53317"]
+                QsEng["Quick Share<br/>mDNS · UKEY2"]
+                MiEng["小米互传<br/>账号 Lyra 双向收发 · 扫码回退"]
             end
-            MiEng["小米互传（Rust）<br/>账号 Lyra 双向收发 · 扫码回退"]
-            Plugins["第三方模块（PluginHost）<br/>独立进程 · JSON lines<br/>权限强制执行 · 自带设置项"]
+            HwEng["华为分享（nekodrop-huaweishare.exe）<br/>独立程序 · CoAP · DFile"]
+            Plugins["第三方模块（nekodrop-plugin-host.exe）<br/>AppContainer 沙箱 · JSON lines<br/>权限强制执行 · 自带设置项"]
         end
         UI --- Modules
         UI --- Relay
         Relay <--> AirDropEng
         Relay <--> Host
+        Relay <--> HwEng
         Modules -. "开关 / 安装" .-> Host
+        Modules -. "开关 / 安装" .-> HwEng
         Modules -. "开关 / 安装" .-> Plugins
     end
 
@@ -52,14 +56,16 @@ flowchart TB
         direction LR
         Awdl["awdl0 虚拟网卡<br/>Wintun IPv6 · awdld（OWL 协议栈）"]
         Lan["局域网通道（IPv4）<br/>nekodrop TAP 虚拟网卡<br/>或 Windows 原生 Wi-Fi / 有线"]
-        Svc["NekoDropService（Rust · SYSTEM）<br/>网卡目录 · 并发 / 按需切换 · Wi-Fi 管理 · 看门狗<br/>按厂商统一后端：Intel / MediaTek / Realtek<br/>每种芯片一个芯片模块（启动参数与运行特性）"]
+        Svc["NekoDropService（Rust · SYSTEM）<br/>同样由 nekodrop-engine.exe 运行<br/>网卡目录 · 并发 / 按需切换 · Wi-Fi 管理 · 看门狗<br/>按厂商统一后端：Intel / MediaTek / Realtek<br/>每种芯片一个芯片模块（启动参数与运行特性）"]
     end
 
     subgraph Driver["纯用户态无线电与硬件层（默认零内核驱动）"]
         direction TB
-        Radio["5 个用户态无线电程序（C / C++ · 按芯片选一个）<br/>Intel：iwxradio（AX200~AX211 / AX203 / 9560 / BE200 / BE201）<br/>MediaTek：mtradio（MT7902 / MT7925 / MT7927）· mtkradio（MT7921 / MT7922）<br/>Realtek：devourer（RTL8852BE / CE / RTL8822CE）· rtw89radio（RTL8922AE），仅 AirDrop"]
+        Fw["Wi-Fi 固件<br/>安装时按网卡下载 · SHA-256 校验"]
+        Radio["5 个用户态无线电程序（C / C++ · 按芯片选一个）<br/>Intel：iwxradio（AX200~AX211 / AX203 / 9560 / BE200 / BE201 / BE211）<br/>MediaTek：mtradio（MT7902 / MT7925 / MT7927）· mtkradio（MT7920 / MT7921 / MT7922）<br/>Realtek：devourer（RTL8852BE / CE / RTL8822CE / USB RTL8832CU · 8821CU）· rtw89radio（RTL8922AE），仅 AirDrop"]
         Proxy["UMDF 寄存器代理驱动（winawdl_regproxy）· USB 网卡走 WinUSB<br/>用户态 DMA · 无需关闭安全启动 / 测试签名"]
         Nic["PCIe / CNVi / USB 无线网卡<br/>MAC 0：AWDL（ch 6 / 44 / 149）· MAC 1：路由器 Wi-Fi 上网"]
+        Fw --> Radio
         Radio --> Proxy --> Nic
     end
 
@@ -74,8 +80,8 @@ flowchart TB
     HwPeer <-->|"LAN"| HwEng
 
     AirDropEng <--> Awdl
-    Host <--> Lan
-    MiEng <--> Lan
+    MtaEng & LsEng & QsEng & MiEng <--> Lan
+    HwEng <--> Lan
     Plugins <--> Lan
     UI -.->|"JSON 命名管道"| Svc
 
@@ -92,7 +98,9 @@ flowchart TB
     style Driver fill:transparent,stroke:#f59e0b,stroke-width:1.5px
 ```
 
-系统服务管理网卡，不经手文件内容。
+AirDrop、LocalSend、Quick Share、OPPO 互传、小米互传和系统服务共用一个程序 `nekodrop-engine.exe`，按启动参数运行不同功能，彼此仍是独立进程。华为分享的许可证不同（GPL-3.0），单独编译。系统服务管理网卡，不经手文件内容。
+
+安装包不附带 Wi-Fi 固件。安装程序先检查本机缓存，缺少时只下载这张网卡需要的固件，校验 SHA-256 后才停止旧服务。
 
 ## 一份文件怎么到达对方？
 
@@ -108,7 +116,7 @@ flowchart TB
 
 ## 插件如何接入？
 
-自带模块与第三方插件共用 `plugin.json`。第三方插件由 `PluginHost` 在独立进程中启动，通过 JSON Lines 交换消息，权限受清单限制。客户端验证[官方商店](https://github.com/zheznanohana/nekodrop-store)的目录签名，并标明未经审核的第三方来源。详见[模块制作指南](MODULE-GUIDE.md)和[模块规范](PLUGINS.md)。
+自带模块与第三方插件共用 `plugin.json`。第三方插件由 `nekodrop-plugin-host.exe` 在独立进程中启动，通过 JSON Lines 交换消息，权限受清单限制。客户端验证[官方商店](https://github.com/zheznanohana/nekodrop-store)的目录签名，并标明未经审核的第三方来源。详见[模块制作指南](MODULE-GUIDE.md)和[模块规范](PLUGINS.md)。
 
 ## 实现与验证
 

@@ -11,6 +11,7 @@ public sealed class MediaTekBackend : IVendorBackend
 {
     public RadioVendor Vendor => RadioVendor.MediaTek;
     public string VendorId => "14C3";
+    public IReadOnlyList<string> PciVendorIds { get; } = ["14C3", "0B48"];
     public IReadOnlyList<IChipModule> Chips { get; } = [new Mt7902Chip(), new Mt7925Chip(), new Mt792xChip(), new Mt7927Chip()];
 
     public IReadOnlyList<string> BuildArgs(IChipModule chip, RadioStart s)

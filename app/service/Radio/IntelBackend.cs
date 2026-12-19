@@ -57,8 +57,9 @@ public sealed class IwxChip : IChipModule
          * aggregates through --aggregate, but HE80 on that MLD listener is untested;
          * the VHT80 path is the one measured at 23.8 MB/s receiving and 24.6 MB/s
          * peak sending (18+ MB/s sustained), so it stays there. Every other card
-         * keeps the options it shipped with. */
-        if (caps.SupportsAggregate && !CardCatalog.IsBe211(profile))
+         * keeps the options it shipped with. The BE200 takes the BE211's MLD
+         * send path, so it stays off --he80 as well. */
+        if (caps.SupportsAggregate && !CardCatalog.IsBe211(profile) && !CardCatalog.IsBe200(profile))
             options |= RadioOptions.HighThroughput;
         return options;
     }

@@ -9,7 +9,7 @@ For a step-by-step guide (中文 / English) start with [MODULE-GUIDE.md](MODULE-
 
 | | Where it comes from | How it runs |
 |---|---|---|
-| nekodrop's own (Quick Share, Huawei Share, Xiaomi Share, LocalSend, OPPO Share, relay, Clash, themes, device views, drag float window, Finder-style window) | Built into nekodrop.exe, one `plugin.json` each in [`app/client/modules`](../app/client/modules) with `"builtin": true`. The setup installs all their files; **Settings → Plugins** turns them on or off. A new install has only AirDrop; an update keeps what was on. | In nekodrop, or as nekodrop's own workers |
+| nekodrop's own (Quick Share, Huawei Share, Xiaomi Share, LocalSend, OPPO Share, relay, Clash, Apple ID Plus, themes, device views, drag float window, Finder-style window) | Built into nekodrop, one `plugin.json` each in [`app/client/modules`](../app/client/modules) with `"builtin": true`. The setup installs all their files; **Settings → Plugins** turns them on or off. A new install has only AirDrop; an update keeps what was on. | In `nekodrop-engine.exe`, `nekodrop.exe`, or as nekodrop's own workers |
 | Third-party | A `.nekoplugin`: from **Settings → Store** (the reviewed official store, or a source the user added), from a file, or by double-clicking it | Its own process, on the bridge protocol below, limited to its permissions |
 
 Categories: `ui` Interface, `protocol` Protocols, `account` Accounts,
@@ -274,6 +274,14 @@ with `input`, whichever button was pressed. Keep reading stdin meanwhile. Errors
   in the dialog itself.
 
 The window does not take the keyboard, and it closes when the module stops.
+
+### Native sidebar apps (3.4.4+)
+
+All API 3 workers granted ui-bar can call set_page with a nekopage/1 document.
+The host supplies the sidebar entry and widgets; the worker owns navigation, commands and data.
+Read the [schema, lifecycle and runnable Rust example](https://github.com/zheznanohana/nekodrop-store/blob/main/DEVELOPERS.md).
+Use PluginContext::set_page for a non-blocking update. Page events arrive through on_host_event.
+Passing a null page unmounts it.
 
 ### Interactive bar and menus
 

@@ -39,13 +39,16 @@ public static partial class MediaHelper
         error = "";
         try
         {
-            if (TransferHistory.IsWebUrl(url))
+            var existing = paths.Where(p => File.Exists(p) || Directory.Exists(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            // Older records cached the first URL even when the file contained more text.
+            var useTextFile = preferText && existing.Count == 1 &&
+                string.Equals(Path.GetExtension(existing[0]), ".txt", StringComparison.OrdinalIgnoreCase);
+            if (!useTextFile && TransferHistory.IsWebUrl(url))
             {
                 Clipboard.SetText(url!);
                 label = TransferHistory.ShortUrlLabel(url!);
                 return true;
             }
-            var existing = paths.Where(p => File.Exists(p) || Directory.Exists(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (existing.Count == 0)
             {
                 error = L.T("clip.missing");
@@ -165,7 +168,6 @@ public static partial class MediaHelper
         {
             var dir = Path.GetDirectoryName(sourcePath)!;
             var stem = Path.GetFileNameWithoutExtension(sourcePath);
-            var target = UniquePath(dir, stem, ".jpg");
 
             using var fs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             var decoder = BitmapDecoder.Create(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
@@ -175,11 +177,7 @@ public static partial class MediaHelper
 
             var encoder = new JpegBitmapEncoder { QualityLevel = 92 };
             encoder.Frames.Add(BitmapFrame.Create(oriented));
-            var tmp = target + ".tmp";
-            using (var outStream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-                encoder.Save(outStream);
-            File.Move(tmp, target, overwrite: true);
-            jpgPath = target;
+            jpgPath = SaveConvertedJpeg(dir, stem, encoder.Save);
             return true;
         }
         catch (Exception e)
@@ -214,16 +212,38 @@ public static partial class MediaHelper
         return frame;
     }
 
-    static string UniquePath(string dir, string stem, string ext)
+    internal static string SaveConvertedJpeg(string dir, string stem, Action<Stream> encode)
     {
-        var candidate = Path.Combine(dir, stem + ext);
-        if (!File.Exists(candidate)) return candidate;
-        for (var i = 2; i < 1000; i++)
+        var tmp = Path.Combine(dir, $"{Guid.NewGuid():N}.tmp");
+        var output = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        bool published = false;
+        try
         {
-            var next = Path.Combine(dir, $"{stem} ({i}){ext}");
-            if (!File.Exists(next)) return next;
+            using (output) encode(output);
+            // Another transfer may finish encoding at the same time. Claim the name only on move.
+            for (int i = 1; i <= 1000; i++)
+            {
+                var name = i == 1 ? stem : i < 1000 ? $"{stem} ({i})" : $"{stem}-{Guid.NewGuid():N}";
+                var target = Path.Combine(dir, name + ".jpg");
+                if (File.Exists(target) || Directory.Exists(target)) continue;
+                try
+                {
+                    File.Move(tmp, target, overwrite: false);
+                    published = true;
+                    return target;
+                }
+                catch (IOException) when (File.Exists(target) || Directory.Exists(target)) { }
+            }
+            throw new IOException("No available JPEG filename.");
         }
-        return Path.Combine(dir, $"{stem}-{Guid.NewGuid().ToString("N")[..6]}{ext}");
+        finally
+        {
+            if (!published)
+            {
+                try { File.Delete(tmp); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        }
     }
 
     public static long SumBytes(IEnumerable<string> paths)
@@ -521,6 +541,35 @@ public static partial class MediaHelper
         catch (Exception) { return null; }
     }
 
+    internal const int MaxPreviewBytes = 2 * 1024 * 1024;
+
+    static async Task<byte[]?> FetchPreviewBytesAsync(HttpRequestMessage request)
+    {
+        // ResponseHeadersRead leaves body reads outside HttpClient.Timeout.
+        using var timeout = new CancellationTokenSource(ThumbHttp.Timeout);
+        using var response = await ThumbHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        if (!response.IsSuccessStatusCode) return null;
+        return await ReadPreviewBytesAsync(response.Content, timeout.Token);
+    }
+
+    internal static async Task<byte[]?> ReadPreviewBytesAsync(HttpContent content, CancellationToken token)
+    {
+        if (content.Headers.ContentLength > MaxPreviewBytes) return null;
+        // The caller disposes the content and its stream together.
+        var stream = await content.ReadAsStreamAsync(token);
+        using var data = new MemoryStream();
+        var buffer = new byte[16384];
+        while (true)
+        {
+            // Probe one byte past the limit even when the decoded length is unknown.
+            int remaining = MaxPreviewBytes - (int)data.Length;
+            int read = await stream.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, remaining + 1)), token);
+            if (read > remaining) return null;
+            if (read == 0) return data.ToArray();
+            data.Write(buffer, 0, read);
+        }
+    }
+
     static async Task<string?> FetchYoutubeThumb16x9Async(string videoId)
     {
         try
@@ -534,10 +583,9 @@ public static partial class MediaHelper
             {
                 try
                 {
-                    using var res = await ThumbHttp.GetAsync($"https://i.ytimg.com/vi/{videoId}/{variant}");
-                    if (!res.IsSuccessStatusCode) continue;
-                    var bytes = await res.Content.ReadAsByteArrayAsync();
-                    if (bytes.Length < 1000 || bytes.Length > 2 * 1024 * 1024 || bytes[0] != 0xFF || bytes[1] != 0xD8) continue;
+                    using var request = new HttpRequestMessage(HttpMethod.Get, $"https://i.ytimg.com/vi/{videoId}/{variant}");
+                    var bytes = await FetchPreviewBytesAsync(request);
+                    if (bytes is null || bytes.Length < 1000 || bytes[0] != 0xFF || bytes[1] != 0xD8) continue;
                     var tmp = target + ".tmp";
                     await File.WriteAllBytesAsync(tmp, bytes);
                     File.Move(tmp, target, overwrite: true);
@@ -641,10 +689,8 @@ public static partial class MediaHelper
             if (File.Exists(target) && new FileInfo(target).Length > 1000) return target;
             using var req = new HttpRequestMessage(HttpMethod.Get, imgUrl);
             if (!string.IsNullOrEmpty(referer)) req.Headers.Referrer = new Uri(referer);
-            using var res = await ThumbHttp.SendAsync(req);
-            if (!res.IsSuccessStatusCode) return null;
-            var bytes = await res.Content.ReadAsByteArrayAsync();
-            if (bytes.Length < 1000 || bytes.Length > 2 * 1024 * 1024) return null;
+            var bytes = await FetchPreviewBytesAsync(req);
+            if (bytes is null || bytes.Length < 1000) return null;
             var isJpg = bytes[0] == 0xFF && bytes[1] == 0xD8;
             var isPng = bytes[0] == 0x89 && bytes[1] == 0x50;
             if (!isJpg && !isPng) return null;

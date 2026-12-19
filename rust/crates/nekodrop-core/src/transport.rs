@@ -56,7 +56,35 @@ impl Launch {
         }
     }
 
+    fn applet_name(&self) -> Option<&'static str> {
+        if self.plugin.is_some() {
+            return None;
+        }
+        match self.name.as_str() {
+            "airdrop" => Some("airdrop"),
+            "localsend" => Some("localsend"),
+            "mta" => Some("mta"),
+            "quickshare" => Some("quickshare"),
+            "xiaomi" | "xiaomi-lyra" => Some("xiaomi"),
+            _ => None,
+        }
+    }
+
     pub fn program(&self) -> PathBuf {
+        self.resolve_command().0
+    }
+
+    /// Resolves `(executable, prefix_args)`. Prefers the unified multi-call
+    /// `nekodrop-engine.exe` for GPL-2.0 built-ins; keeps `nekodrop-huaweishare.exe`
+    /// (GPL-3.0) and `nekodrop-plugin-host.exe` standalone, and falls back to
+    /// standalone `nekodrop-<stem>.exe` when `nekodrop-engine.exe` is absent.
+    pub fn resolve_command(&self) -> (PathBuf, Vec<String>) {
+        if let Some(applet) = self.applet_name() {
+            let unified = self.app.join("nekodrop-engine.exe");
+            if unified.is_file() {
+                return (unified, vec![applet.to_string()]);
+            }
+        }
         let stem = if self.plugin.is_some() {
             "plugin-host"
         } else if self.name == "xiaomi-lyra" {
@@ -64,7 +92,7 @@ impl Launch {
         } else {
             &self.name
         };
-        self.app.join(format!("nekodrop-{stem}.exe"))
+        (self.app.join(format!("nekodrop-{stem}.exe")), Vec::new())
     }
 
     pub fn spec(self) -> ProtocolSpec {
@@ -124,6 +152,9 @@ impl Launch {
         if self.name == "quickshare" {
             return (all_networks(&LanAddress::live_candidates()), 24);
         }
+        if self.name == "huaweishare" {
+            return huawei_network(&LanAddress::live_candidates());
+        }
         LanAddress::pick_ipv4_with_prefix(None)
             .map(|(ip, prefix)| (ip.to_string(), prefix))
             .unwrap_or_default()
@@ -136,7 +167,7 @@ impl Launch {
     }
 
     async fn spawn(&self, mut settings: Settings, net: &Network) -> Result<Child, String> {
-        let binary = self.program();
+        let (binary, mut args) = self.resolve_command();
         if !binary.is_file() {
             return Err("protocol executable unavailable".into());
         }
@@ -159,10 +190,10 @@ impl Launch {
             self.log(engine.take_logs());
             return Ok(Child::Air(Box::new(engine)));
         }
-        let mut args = if let Some(p) = &self.plugin {
-            vec![p.manifest.id.clone(), net.0.clone(), net.1.to_string()]
+        if let Some(p) = &self.plugin {
+            args.extend([p.manifest.id.clone(), net.0.clone(), net.1.to_string()]);
         } else {
-            vec![
+            args.extend([
                 "--name".into(),
                 settings.device_name,
                 "--folder".into(),
@@ -171,8 +202,8 @@ impl Launch {
                 net.0.clone(),
                 "--prefix".into(),
                 net.1.to_string(),
-            ]
-        };
+            ]);
+        }
         if self.name == "xiaomi-lyra" {
             args.push("--lyra".into());
         }
@@ -423,6 +454,16 @@ impl Adapter {
     }
 }
 
+// Huawei discovery is subnet-scoped. Prefer a usable station over a
+// competing Ethernet default route, retaining the actual interface mask.
+fn huawei_network(candidates: &[LanCandidate]) -> Network {
+    let ranked = crate::networking::rank_lan_candidates(candidates);
+    ranked.iter().find(|c| c.interface_name.eq_ignore_ascii_case("nekodrop"))
+        .or_else(|| ranked.first())
+        .map(|c| (c.addr.to_string(), c.prefix_len()))
+        .unwrap_or_default()
+}
+
 /// `ip/prefix,ip/prefix` of the adapters with a gateway, in a stable order.
 fn all_networks(candidates: &[LanCandidate]) -> String {
     let usable = |c: &&LanCandidate| {
@@ -606,6 +647,42 @@ fn forward(launch: &Launch, session: &Session, event: Value) {
 mod tests {
     use super::*;
     use nekodrop_contracts::plugin_manifest::PluginManifest;
+
+    #[test]
+    fn upgrade_dispatch_preserves_legacy_and_standalone_workers() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().to_owned();
+        let mut launch = Launch {
+            name: "xiaomi-lyra".into(),
+            app: app.clone(),
+            plugin: None,
+            events: broadcast::channel(1).0,
+            tasks: Default::default(),
+            gate: Default::default(),
+        };
+        assert_eq!(launch.resolve_command(), (app.join("nekodrop-xiaomi.exe"), vec![]));
+        let engine = app.join("nekodrop-engine.exe");
+        std::fs::write(&engine, b"fixture").unwrap();
+        for name in ["airdrop", "mta", "localsend", "quickshare", "xiaomi", "xiaomi-lyra"] {
+            launch.name = name.into();
+            let applet = name.trim_end_matches("-lyra");
+            assert_eq!(launch.resolve_command(), (engine.clone(), vec![applet.into()]));
+        }
+        launch.name = "huaweishare".into();
+        assert_eq!(launch.resolve_command(), (app.join("nekodrop-huaweishare.exe"), vec![]));
+    }
+
+    #[test]
+    fn huawei_prefers_station_to_ethernet_and_falls_back() {
+        let mut list = [
+            LanCandidate::from_cidr("vEthernet", "ExternalSwitch", "192.168.1.5/24", Some("192.168.1.1".parse().unwrap())).unwrap(),
+            LanCandidate::from_cidr("nekodrop", "TAP", "192.168.10.129/25", Some("192.168.10.130".parse().unwrap())).unwrap(),
+        ];
+        assert_eq!(huawei_network(&list), ("192.168.10.129".into(), 25));
+        list[1].ipv4 = "169.254.1.1".parse().unwrap();
+        assert_eq!(huawei_network(&list), ("192.168.1.5".into(), 24));
+        assert_eq!(huawei_network(&[]), Network::default());
+    }
 
     #[test]
     fn quick_share_listens_on_every_real_adapter() {

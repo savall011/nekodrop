@@ -495,7 +495,11 @@ public sealed partial class Supervisor
 
     void TakeCard()
     {
-        var card = Card.Find() ?? throw new InvalidOperationException(
+        var card = Card.Find();
+        // A power cycle while taken leaves a Realtek USB adapter in driver-CD mode
+        // with no vendor driver to switch it; eject it back before giving up.
+        if (card is null && Card.SwitchRealtekCdMode()) card = Card.Find();
+        if (card is null) throw new InvalidOperationException(
             "no supported Wi-Fi card found (Settings > Wi-Fi card lets you choose the model by hand)");
         _takenCard = card;
         if (Card.PendingBind(card.HardwareId) is not null)

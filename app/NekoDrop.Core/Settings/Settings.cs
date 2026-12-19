@@ -44,6 +44,8 @@ public sealed class Settings
     public bool AutoConvertHeic { get; set; } = true;
     /// <summary>Automatically copy received plain-text AirDrop batches to the clipboard. Off by default.</summary>
     public bool AutoCopyReceivedText { get; set; } = false;
+    public string SortFolderLanguage { get; set; } = "auto";
+    public bool SortReceivedFiles { get; set; }
     /// <summary>Preserve original creation, modification, and access timestamps when receiving and sending files. Off by default: received files then sort by arrival.</summary>
     public bool PreserveTimestamps { get; set; } = false;
     /// <summary>Senders accepted without asking, by the name and model they give.</summary>
@@ -55,6 +57,8 @@ public sealed class Settings
     public bool Discoverable { get; set; } = true;
     /// <summary>"auto" (follow Windows), "zh" or "en".</summary>
     public string Language { get; set; } = "auto";
+    /// <summary>Account provider: standard appleid.exe unless the user enables the built-in Apple ID Plus helper.</summary>
+    public bool AppleIdPlusOn { get; set; }
     /// <summary>The AirDrop receiver's mDNS instance name, kept so engine restarts stay one device.</summary>
     public string ServiceId { get; set; } = "";
     /// <summary>Look for a newer release now and then (never installs on its own).</summary>

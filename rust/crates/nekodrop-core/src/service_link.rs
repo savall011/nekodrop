@@ -1,17 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Async client link to `NekoDropService` over `\\.\pipe\nekodrop` with server SID trust verification.
+//! Async bidirectional client link to `NekoDropService` over `\\.\pipe\nekodrop`
+//! with server SID trust verification, matching `ServiceLink.cs`.
 
 use nekodrop_contracts::{pipe_trust, service_protocol};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch, Notify};
 
 pub struct ServiceLink {
     cmd_tx: mpsc::Sender<Value>,
     state_rx: watch::Receiver<Option<Value>>,
     connected_rx: watch::Receiver<bool>,
+    events_tx: broadcast::Sender<Value>,
     stop_tx: watch::Sender<bool>,
+    quitting: Arc<AtomicBool>,
+    quit_acked: Arc<AtomicBool>,
+    quit_notify: Arc<Notify>,
+    reconnect_notify: Arc<Notify>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -33,72 +41,103 @@ impl ServiceLink {
         let (cmd_tx, mut cmd_rx) = mpsc::channel::<Value>(64);
         let (state_tx, state_rx) = watch::channel::<Option<Value>>(None);
         let (conn_tx, connected_rx) = watch::channel::<bool>(false);
+        let (events_tx, _) = broadcast::channel::<Value>(256);
         let (stop_tx, mut stop_rx) = watch::channel::<bool>(false);
+        let quitting = Arc::new(AtomicBool::new(false));
+        let quit_acked = Arc::new(AtomicBool::new(false));
+        let quit_notify = Arc::new(Notify::new());
+        let reconnect_notify = Arc::new(Notify::new());
 
         #[cfg(windows)]
-        let task = Some(tokio::spawn(async move {
-            use std::os::windows::io::AsRawHandle;
-            use tokio::net::windows::named_pipe::ClientOptions;
+        let task = {
+            let events_tx = events_tx.clone();
+            let quitting = quitting.clone();
+            let quit_acked = quit_acked.clone();
+            let quit_notify = quit_notify.clone();
+            let reconnect_notify = reconnect_notify.clone();
+            Some(tokio::spawn(async move {
+                use std::os::windows::io::AsRawHandle;
+                use tokio::net::windows::named_pipe::ClientOptions;
 
-            while !*stop_rx.borrow() {
-                match ClientOptions::new().read(true).write(true).open(&pipe_path) {
-                    Ok(pipe) => {
-                        if !pipe_trust::is_trusted_pipe_server_handle(pipe.as_raw_handle()) {
-                            let _ = conn_tx.send(false);
-                            tokio::select! {
-                                _ = tokio::time::sleep(Duration::from_secs(1)) => {},
-                                _ = stop_rx.changed() => break,
-                            }
-                            continue;
-                        }
-
-                        let _ = conn_tx.send(true);
-                        let (rd, mut wr) = tokio::io::split(pipe);
-                        if announce {
-                            let cmd = json!({"do": service_protocol::commands::CLIENT_OPEN});
-                            if wr.write_all(format!("{cmd}\n").as_bytes()).await.is_err() {
+                while !*stop_rx.borrow() {
+                    match ClientOptions::new().read(true).write(true).open(&pipe_path) {
+                        Ok(pipe) => {
+                            if !pipe_trust::is_trusted_pipe_server_handle(pipe.as_raw_handle()) {
                                 let _ = conn_tx.send(false);
+                                tokio::select! {
+                                    _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+                                    _ = reconnect_notify.notified() => {},
+                                    _ = stop_rx.changed() => break,
+                                }
                                 continue;
                             }
-                        }
 
-                        let mut lines = BufReader::new(rd).lines();
-                        loop {
-                            tokio::select! {
-                                res = lines.next_line() => {
-                                    match res {
-                                        Ok(None) | Err(_) => break,
-                                        Ok(Some(line)) => {
-                                            if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
-                                                if v.get("event").and_then(|e| e.as_str()) == Some(service_protocol::events::STATE) {
-                                                    let _ = state_tx.send(Some(v));
+                            let _ = conn_tx.send(true);
+                            let (rd, mut wr) = tokio::io::split(pipe);
+                            if quitting.load(Ordering::Acquire) {
+                                let cmd = json!({"do": service_protocol::commands::CLIENT_QUIT});
+                                if wr.write_all(format!("{cmd}\n").as_bytes()).await.is_err() {
+                                    let _ = conn_tx.send(false);
+                                    continue;
+                                }
+                            } else if announce {
+                                let cmd = json!({"do": service_protocol::commands::CLIENT_OPEN});
+                                if wr.write_all(format!("{cmd}\n").as_bytes()).await.is_err() {
+                                    let _ = conn_tx.send(false);
+                                    continue;
+                                }
+                            }
+
+                            let mut lines = BufReader::new(rd).lines();
+                            loop {
+                                tokio::select! {
+                                    res = lines.next_line() => {
+                                        match res {
+                                            Ok(None) | Err(_) => break,
+                                            Ok(Some(line)) => {
+                                                if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                                                    match v.get("event").and_then(|e| e.as_str()) {
+                                                        Some(service_protocol::events::STATE) => {
+                                                            let _ = state_tx.send(Some(v));
+                                                        }
+                                                        Some(service_protocol::events::CLIENT_QUIT) => {
+                                                            quit_acked.store(true, Ordering::Release);
+                                                            quit_notify.notify_waiters();
+                                                            let _ = events_tx.send(v);
+                                                        }
+                                                        Some(_) => {
+                                                            let _ = events_tx.send(v);
+                                                        }
+                                                        None => {}
+                                                    }
                                                 }
                                             }
                                         }
                                     }
-                                }
-                                Some(cmd) = cmd_rx.recv() => {
-                                    let bytes = format!("{cmd}\n");
-                                    if wr.write_all(bytes.as_bytes()).await.is_err() {
-                                        break;
+                                    Some(cmd) = cmd_rx.recv() => {
+                                        let bytes = format!("{cmd}\n");
+                                        if wr.write_all(bytes.as_bytes()).await.is_err() {
+                                            break;
+                                        }
                                     }
+                                    _ = stop_rx.changed() => return,
                                 }
-                                _ = stop_rx.changed() => return,
                             }
+                            let _ = state_tx.send(None);
+                            let _ = conn_tx.send(false);
                         }
-                        let _ = state_tx.send(None);
-                        let _ = conn_tx.send(false);
+                        Err(_) => {
+                            let _ = conn_tx.send(false);
+                        }
                     }
-                    Err(_) => {
-                        let _ = conn_tx.send(false);
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(800)) => {},
+                        _ = reconnect_notify.notified() => {},
+                        _ = stop_rx.changed() => break,
                     }
                 }
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(800)) => {},
-                    _ = stop_rx.changed() => break,
-                }
-            }
-        }));
+            }))
+        };
 
         #[cfg(not(windows))]
         let task = {
@@ -110,7 +149,12 @@ impl ServiceLink {
             cmd_tx,
             state_rx,
             connected_rx,
+            events_tx,
             stop_tx,
+            quitting,
+            quit_acked,
+            quit_notify,
+            reconnect_notify,
             task,
         }
     }
@@ -127,17 +171,191 @@ impl ServiceLink {
         self.state_rx.clone()
     }
 
+    /// Subscribes to non-`state` pipe events (`cards`, `card-manual`, `wifi-connect`, `client-quit`, `log`).
+    pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
+        self.events_tx.subscribe()
+    }
+
     pub async fn send_command(&self, cmd: Value) -> bool {
+        if self.quitting.load(Ordering::Acquire) {
+            return false;
+        }
         self.cmd_tx.send(cmd).await.is_ok()
     }
 
+    pub fn try_send_command(&self, cmd: Value) -> bool {
+        if self.quitting.load(Ordering::Acquire) {
+            return false;
+        }
+        self.cmd_tx.try_send(cmd).is_ok()
+    }
+
+    pub async fn client_open(&self) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::CLIENT_OPEN}))
+            .await
+    }
+
+    /// Requests the service to queue hand-back of the radio and awaits `client-quit` ACK
+    /// up to `timeout` (default 3 s in C# `QuitAsync`).
+    pub async fn client_quit(&self, timeout: Duration) -> bool {
+        self.quitting.store(true, Ordering::Release);
+        self.reconnect_notify.notify_one();
+        let _ = self
+            .cmd_tx
+            .send(json!({"do": service_protocol::commands::CLIENT_QUIT}))
+            .await;
+        if self.quit_acked.load(Ordering::Acquire) {
+            return true;
+        }
+        let _ = tokio::time::timeout(timeout, self.quit_notify.notified()).await;
+        self.quit_acked.load(Ordering::Acquire)
+    }
+
     pub async fn wake(&self) -> bool {
-        self.send_command(json!({"do": service_protocol::commands::WAKE}))
+        self.wake_with(false, false).await
+    }
+
+    pub async fn wake_from_ble(&self, from_ble: bool) -> bool {
+        self.wake_with(false, from_ble).await
+    }
+
+    pub async fn wake_with(&self, retry: bool, from_ble: bool) -> bool {
+        self.send_command(json!({
+            "do": service_protocol::commands::WAKE,
+            "retry": retry,
+            "fromBle": from_ble,
+        }))
+        .await
+    }
+
+    pub async fn set_panel_visible(&self, visible: bool) -> bool {
+        self.send_command(json!({
+            "do": service_protocol::commands::PANEL_VISIBLE,
+            "on": visible,
+        }))
+        .await
+    }
+
+    pub async fn touch(&self) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::TOUCH}))
+            .await
+    }
+
+    pub async fn transfer_done(&self) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::TRANSFER_DONE}))
+            .await
+    }
+
+    pub async fn request_status(&self) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::STATUS}))
             .await
     }
 
     pub async fn set_mode(&self, mode: &str) -> bool {
         self.send_command(json!({"do": service_protocol::commands::MODE, "mode": mode}))
+            .await
+    }
+
+    pub async fn cards(&self) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::CARDS}))
+            .await
+    }
+
+    pub async fn card_manual(&self, hardware_id: &str, model: &str) -> bool {
+        self.send_command(json!({
+            "do": service_protocol::commands::CARD_MANUAL,
+            "hw": hardware_id,
+            "model": model,
+        }))
+        .await
+    }
+
+    pub async fn wifi_scan(&self) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::WIFI_SCAN}))
+            .await
+    }
+
+    pub async fn wifi_connect(
+        &self,
+        ssid: &str,
+        password: Option<&str>,
+        hidden: bool,
+    ) -> bool {
+        let mut cmd = json!({
+            "do": service_protocol::commands::WIFI_CONNECT,
+            "ssid": ssid,
+            "hidden": hidden,
+        });
+        if let Some(pw) = password {
+            cmd["password"] = json!(pw);
+        }
+        self.send_command(cmd).await
+    }
+
+    pub async fn wifi_disconnect(&self) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::WIFI_DISCONNECT}))
+            .await
+    }
+
+    pub async fn wifi_forget(&self, ssid: &str) -> bool {
+        self.send_command(json!({
+            "do": service_protocol::commands::WIFI_FORGET,
+            "ssid": ssid,
+        }))
+        .await
+    }
+
+    pub async fn wifi_auto(&self, ssid: &str, auto: bool) -> bool {
+        self.send_command(json!({
+            "do": service_protocol::commands::WIFI_AUTO,
+            "ssid": ssid,
+            "on": auto,
+        }))
+        .await
+    }
+
+    pub async fn set_fast_unlock(&self, on: bool) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::FAST_UNLOCK, "on": on}))
+            .await
+    }
+
+    pub async fn set_coex_plan(&self, on: bool) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::COEX_PLAN, "on": on}))
+            .await
+    }
+
+    pub async fn set_pin_channel(&self, channel: i32) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::PIN_CHANNEL, "channel": channel}))
+            .await
+    }
+
+    pub async fn set_high_throughput(&self, on: bool) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::HIGH_THROUGHPUT, "on": on}))
+            .await
+    }
+
+    pub async fn set_data_plane_accel(&self, on: bool) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::DATA_PLANE_ACCEL, "on": on}))
+            .await
+    }
+
+    pub async fn set_station_wifi6(&self, on: bool) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::STATION_WIFI6, "on": on}))
+            .await
+    }
+
+    pub async fn set_keep_windows_mac(&self, on: bool) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::KEEP_WINDOWS_MAC, "on": on}))
+            .await
+    }
+
+    pub async fn set_quick_release_ondemand(&self, on: bool) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::QUICK_RELEASE_ONDEMAND, "on": on}))
+            .await
+    }
+
+    pub async fn set_idle_seconds(&self, seconds: i32) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::IDLE_SECONDS, "seconds": seconds}))
             .await
     }
 

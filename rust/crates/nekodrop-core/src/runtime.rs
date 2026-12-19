@@ -2,6 +2,7 @@
 //! One per-user runtime per daemon. RPC framing and process I/O stay outside.
 use crate::{
     history::{TransferHistory, TransferRecord},
+    modules::{EnabledModules, load_enabled_modules},
     persistence::{AppPaths, SettingsRepository},
     plugin_host::{sanitize_service_state, PluginHost},
     protocols::{ProtocolHost, ProtocolSpec},
@@ -22,6 +23,8 @@ use tokio::{
 };
 
 struct Hosts {
+    modules: EnabledModules,
+    changing: Vec<String>,
     protocols: ProtocolHost,
     gates: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     plugins: PluginHost,
@@ -61,21 +64,78 @@ pub struct CoreRuntime {
     tasks: Tasks,
     service: Option<ServiceLink>,
     listener: Option<JoinHandle<()>>,
+    event_listener: Option<JoinHandle<()>>,
+}
+
+/// Keep a target stopped across UAC and rescan even after cancellation or
+/// a partially successful batch. Never replace unrelated live bridges.
+pub struct PluginChange<'a> {
+    runtime: &'a CoreRuntime,
+    restart: Vec<String>,
+}
+
+impl Drop for PluginChange<'_> {
+    fn drop(&mut self) {
+        let rt = self.runtime;
+        let mut next = PluginHost::load(&rt.paths.plugins);
+        let mut h = rt.hosts.lock().unwrap();
+        let names = std::mem::take(&mut h.changing);
+        for plugin in &mut next.engines {
+            let name = plugin.protocol_name();
+            if names.iter().any(|p| p.eq_ignore_ascii_case(&name)) {
+                if let Some(state) = &h.service_state {
+                    plugin.notify_service_state(state);
+                }
+            } else if let Some(live) = h.plugins.engines.iter().find(|p| p.protocol_name() == name) {
+                *plugin = live.clone();
+            }
+        }
+        self.restart.retain(|name| next.engines.iter().any(|p| p.protocol_name() == *name));
+        h.plugins = next;
+        drop(h);
+        for name in &self.restart {
+            if let Err(reason) = rt.protocol("protocol.start", &json!({"protocol": name})) {
+                let _ = rt.events.send(json!({"event":"protocol.failed","protocol":name,"data":{"reason":reason}}));
+            }
+        }
+        let _ = rt.events.send(json!({"event":"plugins.changed","data":{}}));
+    }
 }
 
 impl CoreRuntime {
     /// Production startup runs inside Tokio. Offline initialization needs no service.
     pub fn open() -> io::Result<Self> {
+        Self::open_desktop(false)
+    }
+
+    /// Starts an in-process `CoreRuntime` for desktop or headless use.
+    /// When `announce` is `true`, `ServiceLink` sends `{"do":"client-open"}` on connect.
+    pub fn open_desktop(announce: bool) -> io::Result<Self> {
         let mut runtime = Self::new(AppPaths::discover()?, Vec::new());
-        let service = ServiceLink::observe_default();
+        let service = if announce {
+            ServiceLink::connect_default()
+        } else {
+            ServiceLink::observe_default()
+        };
         runtime.listen(service.subscribe_state());
+        runtime.listen_service_events(service.subscribe_events());
         runtime.service = Some(service);
         Ok(runtime)
+    }
+
+    pub fn service_link(&self) -> Option<&ServiceLink> {
+        self.service.as_ref()
+    }
+
+    pub fn paths(&self) -> &AppPaths {
+        &self.paths
     }
 
     pub fn new(paths: AppPaths, specs: Vec<ProtocolSpec>) -> Self {
         let settings = SettingsRepository(paths.settings.clone());
         let mut hosts = Hosts {
+            modules: load_enabled_modules(&paths.plugins.with_file_name("modules.json")),
+            changing: Vec::new(),
             protocols: ProtocolHost::new(specs),
             gates: HashMap::new(),
             plugins: PluginHost::load(&paths.plugins),
@@ -83,7 +143,8 @@ impl CoreRuntime {
             service_state: None,
         };
         // Keep diagnostics available on corrupt settings, without starting engines on defaults.
-        if let Ok(initial) = settings.load() {
+        if let Ok(mut initial) = settings.load() {
+            hosts.modules.apply_to_settings(&mut initial);
             hosts.apply(initial);
         }
         Self {
@@ -95,7 +156,30 @@ impl CoreRuntime {
             tasks: Tasks::default(),
             service: None,
             listener: None,
+            event_listener: None,
         }
+    }
+
+    fn listen_service_events(&mut self, mut rx: broadcast::Receiver<Value>) {
+        let events = self.events.clone();
+        self.event_listener = Some(tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(frame) => {
+                        let ev_name = frame
+                            .get("event")
+                            .and_then(Value::as_str)
+                            .unwrap_or("event");
+                        let _ = events.send(json!({
+                            "event": format!("service.{ev_name}"),
+                            "data": frame,
+                        }));
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }));
     }
 
     fn listen(&mut self, mut states: watch::Receiver<Option<Value>>) {
@@ -141,16 +225,26 @@ impl CoreRuntime {
         })
     }
 
+    pub fn protocol_evidence(&self, names: &[&str], settings: &Settings) -> Value {
+        self.hosts.lock().unwrap().protocols.evidence(names, settings)
+    }
+
+    pub fn module_enabled(&self, id: &str) -> bool {
+        self.hosts.lock().unwrap().modules.has(id)
+    }
+
     pub fn settings(&self) -> io::Result<Settings> {
         let mut hosts = self.hosts.lock().unwrap();
-        let settings = self.settings.load()?;
+        let mut settings = self.settings.load()?;
+        hosts.modules.apply_to_settings(&mut settings);
         hosts.apply(settings.clone());
         Ok(settings)
     }
 
     pub fn update_settings(&self, patch: &Value) -> io::Result<()> {
         let mut hosts = self.hosts.lock().unwrap();
-        let saved = self.settings.update_and_load(patch)?;
+        let mut saved = self.settings.update_and_load(patch)?;
+        hosts.modules.apply_to_settings(&mut saved);
         hosts.apply(saved);
         let _ = self
             .events
@@ -166,6 +260,9 @@ impl CoreRuntime {
             return Ok(json!({"stopping":true}));
         }
         if method == "protocol.start" {
+            if hosts.changing.iter().any(|p| p.eq_ignore_ascii_case(name)) {
+                return Err("plugin maintenance in progress".into());
+            }
             tokio::runtime::Handle::try_current().map_err(|_| "async runtime required")?;
             let mut settings = self.settings.load().map_err(|e| e.to_string())?;
             let plugin = hosts
@@ -206,6 +303,8 @@ impl CoreRuntime {
             if name == "xiaomi" && params["qrPreview"] == true {
                 settings.xiaomi_share_on = true;
             }
+            // The QR dialog may override the switch, never an absent module.
+            hosts.modules.apply_to_settings(&mut settings);
             if !launch.enabled(&settings) {
                 return Err("protocol disabled".into());
             }
@@ -219,6 +318,7 @@ impl CoreRuntime {
                     .settings
                     .update_and_load(&json!({"ServiceId":settings.service_id}))
                     .map_err(|e| e.to_string())?;
+                hosts.modules.apply_to_settings(&mut settings);
                 let _ = self
                     .events
                     .send(json!({"event":"settings.changed","data":{}}));
@@ -234,6 +334,15 @@ impl CoreRuntime {
             return Ok(json!({"requested":true}));
         }
         let engine = hosts.protocols.get(name).ok_or("protocol is not active")?;
+        if method == "protocol.buffers" && nekodrop_transfer::tuning::PROTOCOLS.contains(&name) {
+            let mut cmd=json!({"do":"buffers","request":params["request"]});
+            if let Some(values)=params.get("values"){
+                if !nekodrop_transfer::tuning::valid(name,values){return Err("invalid buffer values".into());}
+                cmd["values"]=values.clone();
+            }
+            engine.submit(&cmd)?;
+            return Ok(json!({"queued":true}));
+        }
         if method == "quickshare.proxy" && name == "quickshare" {
             let port = params["port"]
                 .as_u64()
@@ -345,6 +454,7 @@ impl CoreRuntime {
         if let Some(folder) = params["folder"].as_str() {
             settings.save_folder = folder.into();
         }
+        hosts.modules.apply_to_settings(&mut settings);
         hosts.apply(settings);
         let _ = self
             .events
@@ -356,11 +466,60 @@ impl CoreRuntime {
         TransferHistory::save(&self.paths.history, items)
     }
 
+    /// Prevent settings/reconciliation from relaunching the host before the
+    /// installer has finished renaming the plugin directory.
+    pub async fn begin_plugin_change(&self, ids: &[String]) -> Result<PluginChange<'_>, String> {
+        let names: Vec<_> = ids.iter().map(|id| format!("plugin:{id}")).collect();
+        let guard = {
+            let mut h = self.hosts.lock().unwrap();
+            if names.is_empty() || !h.changing.is_empty() {
+                return Err("missing plugin or another plugin operation is running".into());
+            }
+            h.changing = names.clone();
+            let mut restart = Vec::new();
+            for name in &names {
+                if h.protocols.contains(name) {
+                    h.protocols.remove(name);
+                    restart.push(name.clone());
+                }
+            }
+            PluginChange { runtime: self, restart }
+        };
+        for name in &names {
+            tokio::time::timeout(std::time::Duration::from_secs(12), self.wait_stopped(name))
+                .await.map_err(|_| format!("timed out stopping {name}"))?;
+        }
+        Ok(guard)
+    }
+
     pub async fn wait_stopped(&self, name: &str) {
         let gate = self.hosts.lock().unwrap().gates.get(name).cloned();
         if let Some(gate) = gate {
             drop(gate.lock().await);
         }
+    }
+
+    /// Dispatch only to the page owner and re-check the live grant at click time.
+    pub fn page_command(&self, protocol: &str, msg: &Value) -> bool {
+        let Some(id) = protocol.strip_prefix("plugin:") else {return false};
+        msg["do"] == "ui_action" && msg["source"] == "page" &&
+        self.hosts.lock().unwrap().plugins.engines.iter().any(|p| {
+            p.manifest.id == id && p.manifest.api == 3
+                && p.allows(nekodrop_contracts::plugin_manifest::permissions::UI_BAR)
+                && p.post_command(msg)
+        })
+    }
+
+    /// Dedicated UI channel; no general-purpose RPC or file access.
+    pub fn race_command(&self, msg: &Value) -> bool {
+        use nekodrop_contracts::plugin_manifest::permissions;
+        self.hosts.lock().unwrap().plugins.engines.iter().any(|p| {
+            p.manifest.id == "io.github.zheznanohana.race"
+                && p.manifest.api == 3 && p.manifest.kind == "integration"
+                && p.allows(permissions::UI_BAR)
+                && (!matches!(msg["op"].as_str(),Some("login"|"poll"|"submit"|"share"|"withdraw"|"remove"|"arm")) || p.allows(permissions::INTERNET))
+                && p.post_command(msg)
+        })
     }
 
     pub fn history(&self) -> Vec<TransferRecord> {
@@ -378,6 +537,16 @@ impl CoreRuntime {
     pub fn reload_plugins(&self) -> Value {
         let next = PluginHost::load(&self.paths.plugins);
         let mut hosts = self.hosts.lock().unwrap();
+        let modules = load_enabled_modules(&self.paths.plugins.with_file_name("modules.json"));
+        if hosts.modules != modules {
+            hosts.modules = modules;
+            // Stop removed workers before notifying either frontend. Reapply
+            // the current snapshot, not raw preferences that could start others.
+            if let Some(mut current) = hosts.applied.clone() {
+                hosts.modules.apply_to_settings(&mut current);
+                hosts.apply(current);
+            }
+        }
         let active: Vec<_> = hosts
             .plugins
             .engines
@@ -416,6 +585,10 @@ impl CoreRuntime {
             listener.abort();
             let _ = listener.await;
         }
+        if let Some(ev_listener) = self.event_listener.take() {
+            ev_listener.abort();
+            let _ = ev_listener.await;
+        }
         self.hosts.lock().unwrap().protocols.shutdown();
         let tasks = std::mem::take(&mut *self.tasks.lock().unwrap());
         for task in tasks {
@@ -432,6 +605,9 @@ impl Drop for CoreRuntime {
         if let Some(listener) = &self.listener {
             listener.abort();
         }
+        if let Some(ev_listener) = &self.event_listener {
+            ev_listener.abort();
+        }
         let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
         hosts.protocols.shutdown();
         hosts.detach_plugins();
@@ -441,7 +617,10 @@ impl Drop for CoreRuntime {
 fn catalog(host: &PluginHost) -> Value {
     let items: Vec<Value> = host.engines.iter().map(|engine| {
         let manifest = &engine.manifest;
-        json!({"id":manifest.id,"version":manifest.version,"api":manifest.api,"kind":manifest.kind})
+        let name = nekodrop_contracts::plugin_manifest::PluginManifest::pick_text(
+            &manifest.name, crate::l10n::L::code()
+        ).unwrap_or_default();
+        json!({"id":manifest.id,"name":name,"version":manifest.version,"api":manifest.api,"kind":manifest.kind})
     }).collect();
     json!({"plugins":items,"broken":host.broken})
 }
@@ -483,6 +662,149 @@ mod tests {
             untrusted_names: false,
             resident: false,
         }
+    }
+
+
+    #[tokio::test]
+    async fn managed_modules_gate_start_reload_and_qr_preview() {
+        use crate::modules::save_enabled_modules;
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(tmp.path(), tmp.path());
+        let module_file = tmp.path().join("modules.json");
+        save_enabled_modules(&module_file, &["grid"]).unwrap();
+        let flags = json!({
+            "LocalSendOn":true, "QuickShareOn":true, "HuaweiShareOn":true, "XiaomiShareOn":true,
+            "MtaOn":true, "RelayOn":true, "FinderLook":true, "DragFloatWindow":true,
+            "AppleIdPlusOn":true, "Accent":"teal", "DeviceView":"list", "Discoverable":true,
+        });
+        fs::write(&paths.settings, flags.to_string()).unwrap();
+        let probe = Arc::new(Probe::default());
+        let rt = CoreRuntime::new(paths, vec![spec(probe)]);
+        assert_eq!(rt.status()["protocols"], json!([]), "uninstalled LocalSend started");
+        let check = || {
+            let s = rt.settings().unwrap();
+            assert!(s.discoverable);
+            assert!(!s.local_send_on && !s.quick_share_on && !s.huawei_share_on && !s.xiaomi_share_on);
+            assert!(!s.mta_on && !s.relay_on && !s.finder_look && !s.drag_float_window);
+            assert!(!s.apple_id_plus_on && s.accent.is_empty());
+            assert_eq!(s.device_view, "grid");
+        };
+        check();
+        rt.update_settings(&flags).unwrap();
+        check();
+        for name in ["localsend", "quickshare", "huaweishare", "mta", "xiaomi", "xiaomi-lyra"] {
+            let args = json!({"protocol": name, "qrPreview": true});
+            assert_eq!(rt.protocol("protocol.start", &args).unwrap_err(), "protocol disabled", "{name}");
+        }
+        save_enabled_modules(&module_file, &["localsend", "list", "xiaomi"]).unwrap();
+        rt.reload_plugins();
+        rt.update_settings(&json!({"LocalSendOn":true})).unwrap();
+        assert_eq!(rt.status()["protocols"], json!(["probe"]));
+        assert_eq!(rt.settings().unwrap().device_view, "list");
+        assert_eq!(rt.protocol("protocol.start", &json!({"protocol":"xiaomi","qrPreview":true})).unwrap_err(),
+            "protocol executable unavailable");
+        save_enabled_modules(&module_file, &["grid"]).unwrap();
+        rt.reload_plugins();
+        assert_eq!(rt.status()["protocols"], json!([]));
+        check();
+        rt.shutdown().await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn locked_plugin_cancel_then_remove() {
+        use crate::{plugin_installer::PluginInstaller, platform_hooks::NoopPluginPlatformHooks};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(tmp.path(), tmp.path());
+        let id = "io.github.zheznanohana.taildrop";
+        let dir = paths.plugins.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        if let Some(src) = std::env::var_os("NEKODROP_TEST_TAILDROP_COPY") {
+            for file in ["plugin.json", "nekodrop-taildrop.exe"] {
+                fs::copy(Path::new(&src).join(file), dir.join(file)).unwrap();
+            }
+        } else {
+            fs::write(dir.join("plugin.json"), json!({
+                "api":3,"id":id,"name":"Lock fixture","version":"1.0.0",
+                "kind":"integration","category":"integration","permissions":[],
+                "entry":{"type":"exe","program":"bridge.exe"},"capabilities":["dynamic-network"]
+            }).to_string()).unwrap();
+        }
+        // A stand-in host holds a directory handle without FILE_SHARE_DELETE
+        // until the real supervisor asks it to quit. No privileged operations.
+        let fixture = tmp.path().join("lock_host.rs");
+        fs::write(&fixture, r##"
+            use std::os::windows::fs::OpenOptionsExt;
+            fn main() {
+                let dir = std::path::Path::new("plugins").join(std::env::args().nth(1).unwrap());
+                let _lock = std::fs::OpenOptions::new().read(true).share_mode(3)
+                    .custom_flags(0x02000000).open(dir).unwrap();
+                println!("{{\"ready\":true,\"denied\":[]}}");
+                for line in std::io::stdin().lines() {
+                    if line.unwrap().contains("quit") { break; }
+                }
+            }
+        "##).unwrap();
+        assert!(std::process::Command::new("rustc").current_dir(tmp.path())
+            .arg(&fixture).arg("-o").arg("nekodrop-plugin-host.exe").status().unwrap().success());
+        let rt = CoreRuntime::new(paths, vec![]);
+        let mut events = rt.subscribe();
+        let params = json!({"protocol":format!("plugin:{id}")});
+        rt.protocol("protocol.start", &params).unwrap();
+        for cancelled in [true, false] {
+            timeout(Duration::from_secs(10), async {
+                loop {
+                    let e = events.recv().await.unwrap();
+                    if e["event"] == "protocol.started" { break; }
+                    assert_ne!(e["event"], "protocol.failed", "{e}");
+                }
+            }).await.unwrap();
+            let before = PluginInstaller::move_aside(&rt.paths.plugins, id, 0).unwrap_err();
+            eprintln!("before stop: {before}");
+            let guard = rt.begin_plugin_change(&[id.into()]).await.unwrap();
+            if !cancelled {
+                PluginInstaller::remove(id, &rt.paths.plugins, &NoopPluginPlatformHooks).unwrap();
+            }
+            drop(guard);
+            assert_eq!(dir.exists(), cancelled);
+        }
+        assert!(rt.plugins(None)["plugins"].as_array().unwrap().is_empty());
+        assert_eq!(rt.status()["protocols"], json!([]));
+        rt.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn plugin_removal_waits_for_exit_and_blocks_relaunch_only_for_target() {
+        use crate::{plugin_installer::PluginInstaller, platform_hooks::NoopPluginPlatformHooks};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(tmp.path(), tmp.path());
+        fs::write(&paths.settings, r#"{"LocalSendOn":true}"#).unwrap();
+        let id = "org.example.running";
+        let dir = paths.plugins.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let probe = Arc::new(Probe::default());
+        let other = Arc::new(Probe::default());
+        let mut target = spec(probe.clone());
+        target.name = format!("plugin:{id}");
+        let name = target.name.clone();
+        let rt = CoreRuntime::new(paths, vec![target, spec(other.clone())]);
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        rt.hosts.lock().unwrap().gates.insert(name.clone(), gate.clone());
+        let held = gate.lock().await;
+        let ids = [id.to_string()];
+        let mut change = Box::pin(rt.begin_plugin_change(&ids));
+        assert!(timeout(Duration::from_millis(30), &mut change).await.is_err());
+        assert_eq!(probe.0.lock().unwrap().last().unwrap(), "stop");
+        assert!(rt.protocol("protocol.start", &json!({"protocol":name})).unwrap_err().contains("maintenance"));
+        assert!(rt.begin_plugin_change(&ids).await.is_err());
+        drop(held);
+        let guard = change.await.unwrap();
+        PluginInstaller::remove(id, &rt.paths.plugins, &NoopPluginPlatformHooks).unwrap();
+        drop(guard);
+        assert!(!dir.exists());
+        assert_eq!(rt.status()["protocols"], json!(["probe"]));
+        assert!(!other.0.lock().unwrap().contains(&"stop".to_string()));
+        rt.shutdown().await;
     }
 
     #[tokio::test]

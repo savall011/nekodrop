@@ -2,7 +2,7 @@
 //! Radio vendor backends, per-chip runtime traits, experimental option support,
 //! and daemon launch-argument planning matching `app/service/Radio/{RadioBackends,IntelBackend,MediaTekBackend,RealtekBackend}.cs`.
 
-use crate::card_catalog::{is_ax201_sof_hr, is_be211, AdapterProfile, ChipKind};
+use crate::card_catalog::{is_ax201_sof_hr, is_be200, is_be211, AdapterProfile, ChipKind};
 use serde::{Deserialize, Serialize};
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
 use std::path::Path;
@@ -25,10 +25,19 @@ impl RadioVendor {
         }
     }
 
+    /// PCI vendor IDs of adapters shipping this vendor's chips (e.g. ITTIM "0B48" for MT7922).
+    pub const fn pci_vendor_ids(self) -> &'static [&'static str] {
+        match self {
+            RadioVendor::Intel => &["8086"],
+            RadioVendor::MediaTek => &["14C3", "0B48"],
+            RadioVendor::Realtek => &["10EC"],
+        }
+    }
+
     /// USB vendor IDs of adapters shipping this vendor's chips (e.g. TP-Link "2357").
     pub const fn usb_vendor_ids(self) -> &'static [&'static str] {
         match self {
-            RadioVendor::Realtek => &["2357"],
+            RadioVendor::Realtek => &["2357", "0BDA"],
             RadioVendor::Intel | RadioVendor::MediaTek => &[],
         }
     }
@@ -38,7 +47,9 @@ impl RadioVendor {
 pub const fn vendor_of(chip: ChipKind) -> Option<RadioVendor> {
     match chip {
         ChipKind::Iwx => Some(RadioVendor::Intel),
-        ChipKind::Rtl8852 | ChipKind::Rtl8852Usb | ChipKind::Rtw89 => Some(RadioVendor::Realtek),
+        ChipKind::Rtl8852 | ChipKind::Rtl8852Usb | ChipKind::Rtl8821Usb | ChipKind::Rtw89 => {
+            Some(RadioVendor::Realtek)
+        }
         ChipKind::Mt7902 | ChipKind::Mt7925 | ChipKind::Mt792x | ChipKind::Mt7927 => {
             Some(RadioVendor::MediaTek)
         }
@@ -281,6 +292,11 @@ pub fn chip_traits(chip: ChipKind) -> ChipTraits {
             stop: RadioStop::ExitsOnPipeClose,
             ..Default::default()
         },
+        ChipKind::Rtl8821Usb => ChipTraits {
+            stop: RadioStop::ExitsOnPipeClose,
+            single_stream: true,
+            ..Default::default()
+        },
         ChipKind::Rtw89 => ChipTraits {
             stop: RadioStop::QuitCheckExit,
             ..Default::default()
@@ -321,7 +337,7 @@ pub fn chip_traits(chip: ChipKind) -> ChipTraits {
 pub const fn chip_exe_name(chip: ChipKind) -> &'static str {
     match chip {
         ChipKind::Iwx => "nekodrop-radio.exe",
-        ChipKind::Rtl8852 | ChipKind::Rtl8852Usb => "nekodrop-radio-rtl.exe",
+        ChipKind::Rtl8852 | ChipKind::Rtl8852Usb | ChipKind::Rtl8821Usb => "nekodrop-radio-rtl.exe",
         ChipKind::Rtw89 => "nekodrop-radio-rtw89.exe",
         ChipKind::Mt7902 | ChipKind::Mt7925 | ChipKind::Mt7927 => "nekodrop-radio-mt.exe",
         ChipKind::Mt792x => "nekodrop-radio-mtk.exe",
@@ -403,8 +419,9 @@ pub fn supported_options(profile: &AdapterProfile) -> RadioOptions {
                     | RadioOptions::DATA_PLANE_ACCEL
                     | RadioOptions::STATION_WIFI6;
             }
-            // The BE211 sends A-MPDUs on a VHT80 listener; HE80 was not measured there.
-            if caps.supports_aggregate && !is_be211(profile) {
+            // The BE211 and BE200 send A-MPDUs on a VHT80 MLD listener; HE80 is the
+            // 22000/AX210 listener's mode and was not measured there.
+            if caps.supports_aggregate && !is_be211(profile) && !is_be200(profile) {
                 opts |= RadioOptions::HIGH_THROUGHPUT;
             }
             opts
@@ -419,6 +436,7 @@ pub fn supported_options(profile: &AdapterProfile) -> RadioOptions {
         ChipKind::Rtl8852 | ChipKind::Rtl8852Usb | ChipKind::Rtw89 => {
             RadioOptions::HIGH_THROUGHPUT
         }
+        ChipKind::Rtl8821Usb => RadioOptions::NONE,
         ChipKind::Plugin => {
             let mut opts = RadioOptions::NONE;
             if caps.supports_concurrent_wifi {
@@ -447,6 +465,11 @@ fn adapt_start(start: &RadioStart) -> RadioStart {
         ChipKind::Mt7925 | ChipKind::Mt7927 => {
             s.channel = chip_channel_for(s.profile.chip, s.channel, Some(&s.country));
             s.width = 80;
+        }
+        // RTL8821CU (Jaguar2 C8821C): 40 MHz on 5 GHz (HT MCS7/40, measured about twice the
+        // 20 MHz rate); 2.4 GHz stays 20 MHz with the radio's default MCS7/20 rate.
+        ChipKind::Rtl8821Usb => {
+            s.width = if s.channel > 14 { 40 } else { 20 };
         }
         _ => {}
     }
@@ -533,12 +556,17 @@ pub fn build_radio_launch(start: &RadioStart) -> RadioLaunch {
             }
         }
         ChipKind::Rtl8852 => {}
-        ChipKind::Rtl8852Usb => {
+        ChipKind::Rtl8852Usb | ChipKind::Rtl8821Usb => {
             args.push("--usb".to_string());
             args.push(
                 format!("{}:{}", adapted.profile.vendor_id, adapted.profile.device_id)
                     .to_ascii_lowercase(),
             );
+            // The USB radio's "auto" rate is HT MCS7/20; a 40 MHz start names MCS7/40 itself.
+            if chip == ChipKind::Rtl8821Usb && adapted.channel > 14 {
+                args.push("--data-rate".to_string());
+                args.push("MCS7/40".to_string());
+            }
         }
         ChipKind::Rtw89 => {
             if let Some(c) = adapted.firmware_country() {
@@ -659,6 +687,14 @@ mod tests {
                 },
             ),
             (
+                ChipKind::Rtl8821Usb,
+                ChipTraits {
+                    stop: RadioStop::ExitsOnPipeClose,
+                    single_stream: true,
+                    ..Default::default()
+                },
+            ),
+            (
                 ChipKind::Rtw89,
                 ChipTraits {
                     stop: RadioStop::QuitCheckExit,
@@ -726,9 +762,8 @@ mod tests {
                     vendor
                 );
             } else {
-                assert_eq!(
-                    vendor.vendor_id(),
-                    p.vendor_id,
+                assert!(
+                    vendor.pci_vendor_ids().contains(&p.vendor_id.as_str()),
                     "PCI profile {}:{} mismatched vendor {:?}",
                     p.vendor_id,
                     p.device_id,
@@ -949,14 +984,72 @@ mod tests {
                 | RadioOptions::STATION_WIFI6
         );
 
+        // BE201 on Arrow Lake-H (8086:7740, subsystem 00E4, #347): same launch as A840's BE201.
+        let be201_arl = match_active(r"PCI\VEN_8086&DEV_7740&SUBSYS_00E48086&REV_00\3&1").unwrap();
+        assert_eq!(be201_arl.family_name, "BE201 (experimental)");
+        assert_eq!(be201_arl.device_id, "7740");
+        assert_eq!(supported_options(&be201_arl), supported_options(&be201));
+        assert_launch(
+            &plan(be201_arl.clone(), 6, "", None, true, false, false, false, false, false),
+            "nekodrop-radio.exe",
+            &["6", "--width", "20"],
+        );
+        let arl_all = plan(
+            be201_arl.clone(),
+            149,
+            "JP",
+            Some(r"C:\run\sta.conf"),
+            true,
+            true,
+            true,
+            true,
+            true,
+            false,
+        );
+        assert_eq!(arl_all.args, be201_all.args);
+        assert_eq!(arl_all.awdl_he80_override, be201_all.awdl_he80_override);
+
         // AX211 sharing A840 has full Intel options like 7740
         let bz7740 = match_active(r"PCI\VEN_8086&DEV_7740").unwrap();
         assert_eq!(supported_options(&ax211_bz_profile()), supported_options(&bz7740));
+        // The AX203 on 7740 keeps its own capabilities and launch, not the BE201's.
+        assert_ne!(supported_options(&bz7740), supported_options(&be201_arl));
+        let ax203_all = plan(
+            bz7740.clone(),
+            149,
+            "JP",
+            Some(r"C:\run\sta.conf"),
+            true,
+            true,
+            true,
+            true,
+            true,
+            false,
+        );
+        assert_ne!(ax203_all.args, arl_all.args);
 
-        // BE200 (8086:272B): --tx-window 64, --bz-block-ack, --family be200, no --aggregate/--he80
+        // BE200 (8086:272B): --tx-window 64, --aggregate, --bz-block-ack, --family be200,
+        // never --he80 (asked for or not).
         let be200 = match_active(r"PCI\VEN_8086&DEV_272B&SUBSYS_00F48086&REV_1A\4&1").unwrap();
+        assert!(!supported_options(&be200).contains(RadioOptions::HIGH_THROUGHPUT));
         assert_launch(
-            &plan(be200.clone(), 6, "", None, true, false, false, false, false, false),
+            &plan(be200.clone(), 6, "", None, true, false, false, false, true, false),
+            "nekodrop-radio.exe",
+            &[
+                "6",
+                "--width",
+                "20",
+                "--tx-window",
+                "64",
+                "--aggregate",
+                "--bz-block-ack",
+                "--family",
+                "be200",
+            ],
+        );
+        // The A-MPDU setting off leaves the old launch.
+        assert_launch(
+            &plan(be200.clone(), 6, "", None, false, false, false, false, false, false),
             "nekodrop-radio.exe",
             &["6", "--width", "20", "--tx-window", "64", "--bz-block-ack", "--family", "be200"],
         );
@@ -984,6 +1077,7 @@ mod tests {
                 r"C:\run\sta.conf",
                 "--tx-window",
                 "64",
+                "--aggregate",
                 "--bz-block-ack",
                 "--family",
                 "be200",
@@ -1005,6 +1099,10 @@ mod tests {
             "nekodrop-radio.exe",
             &["149", "--width", "80", "--tx-window", "64", "--aggregate"],
         );
+        // The BE200 chosen by hand for another Intel device ID aggregates too, and
+        // never takes --he80 either.
+        let mbe_other = manual_profile(r"PCI\VEN_8086&DEV_9999", "be200").unwrap();
+        assert!(!supported_options(&mbe_other).contains(RadioOptions::HIGH_THROUGHPUT));
         let mbe = manual_profile(r"PCI\VEN_8086&DEV_272B&SUBSYS_00F48086&REV_1A\4&1", "be200")
             .unwrap();
         assert_launch(
@@ -1031,6 +1129,7 @@ mod tests {
                 r"C:\run\sta.conf",
                 "--tx-window",
                 "64",
+                "--aggregate",
                 "--fast-unlock",
                 "--coex-plan",
                 "--bt-coex",
@@ -1142,6 +1241,38 @@ mod tests {
             &["149", "--width", "80", "--usb", "2357:0150"],
         );
         assert_eq!(usb_ht.awdl_he80_override, None);
+
+        // RTL8821CU: 40 MHz HT MCS7/40 on 5 GHz; 2.4 GHz keeps 20 MHz and the default rate.
+        let rtl8821 = match_active(r"USB\VID_0BDA&PID_C820&MI_02\7&1D92DF5B&0&0002").unwrap();
+        assert_launch(
+            &plan(
+                rtl8821.clone(),
+                6,
+                "",
+                None,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            "nekodrop-radio-rtl.exe",
+            &["6", "--width", "20", "--usb", "0bda:c820"],
+        );
+        assert_launch(
+            &plan(rtl8821, 149, "", None, false, false, false, false, false, false),
+            "nekodrop-radio-rtl.exe",
+            &[
+                "149",
+                "--width",
+                "40",
+                "--usb",
+                "0bda:c820",
+                "--data-rate",
+                "MCS7/40",
+            ],
+        );
     }
 
     #[test]

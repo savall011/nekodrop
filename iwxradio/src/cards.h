@@ -23,6 +23,8 @@ struct CardInfo {
   bool low_latency_xtal = false;
   bool imr = false;       /* IWX_PRPH_SCRATCH_IMR_DEBUG_EN (Linux's *_imr_trans_cfg) */
   bool ax201_sof_hr2 = false;
+  // #517: unicast stopped at RX ADDBA on 7A70/00708086; leave 7AF0 alone.
+  bool single_frame_awdl_rx() const { return ax201_sof_hr2 && imr; }
   bool tested = false;    /* run on real hardware by the project */
   /* BE201 only: the firmware refuses the client's first LINK_CONFIG while the
    * AWDL listener's MAC 0 exists, so this card creates PHY 0 at start-up and
@@ -34,9 +36,22 @@ struct CardInfo {
    * The FM radio (BE200/BE201) takes two streams and keeps them. */
   bool vht_1ss = false;
   /* The Sc/WH radio (BE211). Gates what was measured on that firmware only:
-   * A-MPDU sending on the MLD listener, station data at the firmware's own
-   * rate, and the regulatory width cap. Every other card keeps its behaviour. */
+   * station data at the firmware's own rate and the regulatory width cap.
+   * Every other card keeps its behaviour. */
   bool wh = false;
+  /* A-MPDU sending on the MLD listener (agg_setup): the firmware chains the
+   * peer station's queue once the station carries A-MPDU limits and a rate
+   * table. Measured on the BE211 (#477); the BE200 (Gl/FM) takes the same
+   * path, experimental. Other MLD cards keep sending one MPDU at a time. */
+  bool mld_tx_agg = false;
+  /* Keep an agreed A-MPDU session between sends instead of ending it once the
+   * peer has been idle (awdl_policy.h, ba_tx_session_idle). After we ended a
+   * session the iPhone answered none of the next session's ADDBA requests,
+   * minutes later too, so only the first send after a radio start was fast
+   * (BE200, 2026-12-16: 32 MB/s, then 8 and 4). Sends inside one session
+   * stayed fast. A peer that stops taking A-MPDUs is still caught by the stall
+   * check, which ends the session. BE200 only; the BE211 keeps its 8 s. */
+  bool mld_agg_keep_session = false;
 };
 
 namespace cards {
@@ -45,12 +60,18 @@ namespace cards {
 constexpr uint32_t kLtrNone = 0, kLtr200 = 1, kLtr2500 = 2, kLtr1820 = 3;
 
 constexpr uint32_t mac_type(uint32_t hw_rev) { return (hw_rev & 0x000FFF0) >> 4; }
+
+constexpr bool ty_tx_ba_offload(uint32_t hw_rev, unsigned entries, bool tlc_offload, unsigned tlc_version) {
+  return mac_type(hw_rev) == 0x42 && entries >= 256 && tlc_offload && tlc_version == 3;
+}
 constexpr uint32_t mac_step(uint32_t hw_rev) { return (hw_rev & 0x000000C) >> 2; }
 constexpr uint32_t rf_type(uint32_t rf_id) { return (rf_id & 0x0FFF000) >> 12; }
 constexpr bool rf_cdb(uint32_t rf_id) { return (rf_id >> 28) & 1; }
 
 constexpr bool is_ax201_sof_hr2(uint16_t device, uint32_t subsystem_id, uint32_t hw_rev, uint32_t rf_id) {
-  return device == 0x7AF0 && subsystem_id == 0x00748086 && mac_type(hw_rev) == 0x43 &&
+  const bool match = (device == 0x7AF0 && subsystem_id == 0x00748086) ||
+                     (device == 0x7A70 && subsystem_id == 0x00708086); // #517, long-latency IMR
+  return match && mac_type(hw_rev) == 0x43 &&
          rf_type(rf_id) == 0x10A && !rf_cdb(rf_id);
 }
 
@@ -143,7 +164,7 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
     } else if (hr) {
       c.firmware = "iwlwifi-so-a0-hr-b0-68.ucode";
       c.ax201_sof_hr2 = is_ax201_sof_hr2(device, subsystem_id, hw_rev, rf_id);
-      c.tested = c.ax201_sof_hr2;
+      c.tested = c.ax201_sof_hr2 && device == 0x7AF0;
       c.name = c.ax201_sof_hr2 ? "Intel(R) Wi-Fi 6 AX201 (SoF/HR2)" : "Intel(R) Wi-Fi 6 AX203/AX201 (So)";
     } else if (jf) {
       c.firmware = "iwlwifi-so-a0-jf-b0-68.ucode";
@@ -175,6 +196,8 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
        * listener until after the Wi-Fi station associates so LINK_CONFIG does
        * not hit LMAC ADVANCED_SYSASSERT in Concurrent mode. */
       c.late_listener = true;
+      c.mld_tx_agg = true; /* experimental: the BE211's A-MPDU send path (#477) */
+      c.mld_agg_keep_session = true;
     } else {
       c.why = "unknown radio type " + std::to_string(rf) + " on a Gl MAC"; return c;
     }
@@ -200,6 +223,12 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
         c.late_listener = true;
         c.vht_1ss = true;
         c.wh = true;
+        c.mld_tx_agg = true;
+        /* The ADDBA exchange after our own DELBA is never answered again on
+         * this radio (2026-12-14 17:10: asks 161, agreed 1 -- the first
+         * session agrees, every later ask times out 20 times). Keep the
+         * session between transfers like BE200 does. */
+        c.mld_agg_keep_session = true;
         c.known = true;
         return c;
       }
@@ -209,9 +238,11 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
       c.known = true;
       return c;
     }
-    /* 8086:A840 carries BE201 (FM) or, on subsystems 0090-009C, AX211 (GF,
-     * #383). The GF radio takes the same path as on 8086:7740 below. */
-    if (device == 0xA840 && !(gf && mac == 0x46)) { /* BE201: Bz (0x46) or Bz_W (0x4B) with FM */
+    /* 8086:A840 and 8086:7740 both carry BE201 (FM) or, on subsystems 0090-009C,
+     * AX211 (GF, #383). The GF radio takes the same path as on 8086:7740 below.
+     * The Arrow Lake-H CNVi slot (8086:7740) reads an FM radio on BE201 modules
+     * too (#347): same firmware, PNVM-less package and late listener as A840. */
+    if ((device == 0xA840 || (device == 0x7740 && fm)) && !(gf && mac == 0x46)) { /* BE201: Bz (0x46) or Bz_W (0x4B) with FM */
       if (mac != 0x46 && mac != 0x4B) {
         c.why = "a non-Bz MAC (" + std::to_string(mac) + ") on a Bz device ID";
         return c;
@@ -245,7 +276,8 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
       return c;
     }
     if (!hr) {
-      c.why = "Bz with RF type " + std::to_string(rf) + ", only the HR (AX203) and GF (AX211) radios are ported";
+      c.why = "Bz with RF type " + std::to_string(rf) +
+              ", only the HR (AX203), GF (AX211) and FM (BE201) radios are ported";
       return c;
     }
     /* Intel's Bz firmware for the HR radio. The file's "100" is the packaging

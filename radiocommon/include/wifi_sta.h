@@ -78,6 +78,7 @@ public:
                            !_tx_wait.empty(), _dev.sta_tx_agg_queued());
   }
   bool tx_ba_active() const { return _tx_ba_state == TxBaState::Active; }
+  bool tx_ba_firmware() const { return _tx_ba_state == TxBaState::Firmware; }
   /* Timers: call every few milliseconds from the device thread. */
   void tick(uint64_t now_us);
   void stop();
@@ -96,6 +97,9 @@ public:
   uint64_t tx_bytes() const { return _tx_bytes; }
   /* Unicast only: Windows' multicast (mDNS, SSDP, LLMNR) never gets answers. */
   uint64_t tx_unicast() const { return _tx_unicast; }
+  /* Bytes Windows handed to the station, whether they went out yet or are
+   * waiting in _tx_wait: what the user is actually trying to send. */
+  uint64_t tx_offered_bytes() const { return _tx_offered; }
   uint64_t tx_wait_dropped() const { return _tx_wait_dropped; }
   unsigned tx_wait_queued() const { return static_cast<unsigned>(_tx_wait.size()); }
   uint64_t rx_unicast() const { return _rx.unicast; }
@@ -247,7 +251,8 @@ private:
 
   std::deque<std::vector<uint8_t>> _addba_answers;
   /* Station TX Block Ack (TID 0, A-MPDU) gated by _cfg.block_ack. */
-  enum class TxBaState : uint8_t { Idle, Asking, Active, Failed };
+  enum class TxBaState : uint8_t { Idle, Asking, Active, Firmware, Failed };
+  bool tid0_queue_ready() const { return (tx_ba_active() || tx_ba_firmware()) && _dev.sta_tx_agg_ready(); }
   TxBaState _tx_ba_state = TxBaState::Idle;
   uint8_t _tx_ba_token = 0;
   unsigned _tx_ba_tries = 0;
@@ -266,5 +271,6 @@ private:
   bool transmit_qos_agg(const uint8_t *da, uint16_t ethertype, const uint8_t *payload, size_t len, bool protect, bool kick);
   uint16_t _mgmt_seq = 0, _qos_seq = 0;
   uint64_t _rx_packets = 0, _tx_packets = 0, _tx_unicast = 0, _rx_bytes = 0, _tx_bytes = 0;
+  uint64_t _tx_offered = 0;
   RxStats _rx;
 };

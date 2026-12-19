@@ -550,3 +550,324 @@ else:
                 .replace(DR_CALL1_OLD, DR_CALL1_NEW).replace(DR_CALL2_OLD, DR_CALL2_NEW))
     radio.write_text(text, encoding='utf-8')
     print('winawdl_radio.cpp: USB auto uses an aggregated rate (no TX-verdict feedback)')
+
+# RX stop path: bound the cancel-drain like quiesce_tx and the destructor. A
+# cancelled URB the driver never completes (stalled or yanked adapter) otherwise
+# hangs teardown forever in `while (sh.active > 0)`, leaving an unkillable radio.
+usb = root / 'upstream' / 'devourer' / 'src' / 'UsbTransport.cpp'
+utext = usb.read_text(encoding='utf-8')
+RX_DRAIN_OLD = NL.join([
+    '  for (auto *t : xfers)',
+    '    libusb_cancel_transfer(t);',
+    '  while (sh.active > 0) {',
+    '    struct timeval tv {0, 100000};',
+    '    libusb_handle_events_timeout_completed(_ctx, &tv, nullptr);',
+    '  }',
+    '  for (auto *t : xfers)',
+    '    libusb_free_transfer(t);',
+    '',
+])
+RX_DRAIN_NEW = NL.join([
+    '  for (auto *t : xfers)',
+    '    libusb_cancel_transfer(t);',
+    '  /* Bounded drain, as quiesce_tx and the destructor do: a cancelled URB the',
+    '   * driver never completes (stalled or yanked adapter) must not hang teardown',
+    '   * forever. Past the deadline, leak the live transfers and their buffers',
+    '   * rather than free memory libusb still owns. */',
+    '  const auto rx_deadline =',
+    '      std::chrono::steady_clock::now() + std::chrono::seconds(2);',
+    '  while (sh.active > 0 && std::chrono::steady_clock::now() < rx_deadline) {',
+    '    struct timeval tv {0, 100000};',
+    '    if (libusb_handle_events_timeout_completed(_ctx, &tv, nullptr) != 0)',
+    '      break;',
+    '  }',
+    '  const bool rx_stuck = sh.active > 0;',
+    '  if (rx_stuck)',
+    '    _logger->error("RX: {} URB(s) still in flight after cancel — leaking them "',
+    '                   "and their buffers rather than hang or free live memory",',
+    '                   sh.active.load());',
+    '  if (!rx_stuck)',
+    '    for (auto *t : xfers)',
+    '      libusb_free_transfer(t);',
+    '',
+])
+RX_POOL_OLD = NL.join([
+    '  for (int i = 0; i < n_pool; i++) {',
+    '    if (!bufs[i])',
+    '      continue;',
+    '    if (is_devmem[i])',
+    '      libusb_dev_mem_free(_dev_handle, bufs[i], buf_size);',
+    '    else',
+    '      free(bufs[i]);',
+    '  }',
+    '',
+])
+RX_POOL_NEW = NL.join([
+    '  if (!rx_stuck)',
+    '    for (int i = 0; i < n_pool; i++) {',
+    '      if (!bufs[i])',
+    '        continue;',
+    '      if (is_devmem[i])',
+    '        libusb_dev_mem_free(_dev_handle, bufs[i], buf_size);',
+    '      else',
+    '        free(bufs[i]);',
+    '    }',
+    '',
+])
+if 'rx_deadline' in utext:
+    print('UsbTransport.cpp: RX cancel-drain already bounded')
+else:
+    for what, old in (('the RX cancel-drain', RX_DRAIN_OLD),
+                      ('the RX pool release', RX_POOL_OLD)):
+        if utext.count(old) != 1:
+            sys.exit(f'UsbTransport.cpp: {what} moved; update patch-radio-usb.py')
+    utext = utext.replace(RX_DRAIN_OLD, RX_DRAIN_NEW).replace(RX_POOL_OLD, RX_POOL_NEW)
+    usb.write_text(utext, encoding='utf-8')
+    print('UsbTransport.cpp: RX cancel-drain bounded (leak on stuck URB)')
+
+# Bounded control transfers (register read/write). libusb_control_transfer
+# blocks forever on a cancellation the driver never completes (stalled or
+# yanked adapter), leaving an unkillable radio holding its image. control_bounded
+# submits async, pumps with a 2 s deadline, cancels on timeout, and leaks the
+# callback-owned op if even the cancel will not complete -- the same bound as
+# the RX cancel-drain and quiesce_tx.
+usbh = root / 'upstream' / 'devourer' / 'src' / 'UsbTransport.h'
+htext = usbh.read_text(encoding='utf-8')
+H_W32_OLD = NL.join([
+    '        libusb_control_transfer(',
+    '               _dev_handle, REALTEK_USB_VENQT_WRITE, 5,',
+    '               static_cast<uint16_t>(addr & 0xFFFF),',
+    '               static_cast<uint16_t>(addr >> 16), (uint8_t *)&v, sizeof(v),',
+    '               USB_TIMEOUT) == static_cast<int>(sizeof(v));',
+])
+H_W32_NEW = NL.join([
+    '        control_bounded(REALTEK_USB_VENQT_WRITE,',
+    '               static_cast<uint16_t>(addr & 0xFFFF),',
+    '               static_cast<uint16_t>(addr >> 16), (uint8_t *)&v, sizeof(v))',
+    '        == static_cast<int>(sizeof(v));',
+])
+H_R32_OLD = NL.join([
+    '    if (libusb_control_transfer(_dev_handle, REALTEK_USB_VENQT_READ, 5,',
+    '                                static_cast<uint16_t>(addr & 0xFFFF),',
+    '                                static_cast<uint16_t>(addr >> 16),',
+    '                                (uint8_t *)&data, sizeof(data),',
+    '                                USB_TIMEOUT) == static_cast<int>(sizeof(data)))',
+])
+H_R32_NEW = NL.join([
+    '    if (control_bounded(REALTEK_USB_VENQT_READ,',
+    '                        static_cast<uint16_t>(addr & 0xFFFF),',
+    '                        static_cast<uint16_t>(addr >> 16),',
+    '                        (uint8_t *)&data, sizeof(data))',
+    '        == static_cast<int>(sizeof(data)))',
+])
+H_DECL_OLD = NL.join([
+    '  template <typename T> T ctrl_read(uint16_t reg);',
+    '  template <typename T> bool ctrl_write(uint16_t reg, T value);',
+])
+H_DECL_NEW = NL.join([
+    '  template <typename T> T ctrl_read(uint16_t reg);',
+    '  template <typename T> bool ctrl_write(uint16_t reg, T value);',
+    '  /* Bounded control transfer: submit async, pump with a deadline, cancel on',
+    '   * timeout. Unlike libusb_control_transfer it never blocks forever waiting on',
+    '   * a cancellation the driver will not complete (stalled adapter), which would',
+    '   * leave an unkillable radio process holding its image. */',
+    '  int control_bounded(uint8_t request_type, uint16_t value, uint16_t index,',
+    '                      uint8_t *data, size_t length);',
+])
+H_CR_OLD = NL.join([
+    '  if (libusb_control_transfer(_dev_handle, REALTEK_USB_VENQT_READ, 5, reg_num,',
+    '                              0, (uint8_t *)&data, sizeof(T),',
+    '                              USB_TIMEOUT) == sizeof(T)) {',
+])
+H_CR_NEW = NL.join([
+    '  if (control_bounded(REALTEK_USB_VENQT_READ, reg_num, 0,',
+    '                      (uint8_t *)&data, sizeof(T)) == sizeof(T)) {',
+])
+H_CW_OLD = NL.join([
+    '      libusb_control_transfer(_dev_handle, REALTEK_USB_VENQT_WRITE, 5, reg_num,',
+    '                              0, (uint8_t *)&value, sizeof(T),',
+    '                              USB_TIMEOUT) == sizeof(T);',
+])
+H_CW_NEW = NL.join([
+    '      control_bounded(REALTEK_USB_VENQT_WRITE, reg_num, 0,',
+    '                      (uint8_t *)&value, sizeof(T)) == sizeof(T);',
+])
+if 'control_bounded' in htext:
+    print('UsbTransport.h: bounded control already present')
+else:
+    for what, old in (('write32_wide', H_W32_OLD), ('read32_wide', H_R32_OLD),
+                      ('the control_bounded declaration site', H_DECL_OLD),
+                      ('ctrl_read', H_CR_OLD), ('ctrl_write', H_CW_OLD)):
+        if htext.count(old) != 1:
+            sys.exit(f'UsbTransport.h: {what} moved; update patch-radio-usb.py')
+    htext = (htext.replace(H_W32_OLD, H_W32_NEW).replace(H_R32_OLD, H_R32_NEW)
+                  .replace(H_DECL_OLD, H_DECL_NEW).replace(H_CR_OLD, H_CR_NEW)
+                  .replace(H_CW_OLD, H_CW_NEW))
+    usbh.write_text(htext, encoding='utf-8')
+    print('UsbTransport.h: control transfers bounded (control_bounded)')
+
+usb = root / 'upstream' / 'devourer' / 'src' / 'UsbTransport.cpp'
+utext = usb.read_text(encoding='utf-8')
+C_INC_OLD = NL.join([
+    '#include <algorithm>',
+    '#include <chrono>',
+])
+C_INC_NEW = NL.join([
+    '#include <algorithm>',
+    '#include <atomic>',
+    '#include <chrono>',
+])
+C_WB_OLD = NL.join([
+    '  return libusb_control_transfer(_dev_handle, REALTEK_USB_VENQT_WRITE, 5,',
+    '                                 reg_num, 0, const_cast<uint8_t *>(ptr), n,',
+    '                                 USB_TIMEOUT) == static_cast<int>(n);',
+    '}',
+])
+C_WB_NEW = NL.join([
+    '  return control_bounded(REALTEK_USB_VENQT_WRITE, reg_num, 0,',
+    '                         const_cast<uint8_t *>(ptr), n) == static_cast<int>(n);',
+    '}',
+    '',
+    'namespace {',
+    '/* State for a bounded control transfer. Heap-owned so that if the transfer is',
+    ' * stuck and must be leaked, a late callback still writes to live memory. */',
+    'struct BoundedCtrl {',
+    '  libusb_transfer *t = nullptr;',
+    '  uint8_t *buf = nullptr;',
+    '  std::atomic<int> done{0};',
+    '  int status = 0;',
+    '  int actual = 0;',
+    '};',
+    'void LIBUSB_CALL bounded_ctrl_cb(libusb_transfer *t) {',
+    '  auto *o = static_cast<BoundedCtrl *>(t->user_data);',
+    '  o->status = t->status;',
+    '  o->actual = t->actual_length;',
+    '  o->done.store(1, std::memory_order_release);',
+    '}',
+    '} /* namespace */',
+    '',
+    'int UsbTransport::control_bounded(uint8_t request_type, uint16_t value,',
+    '                                  uint16_t index, uint8_t *data,',
+    '                                  size_t length) {',
+    '  auto *o = new BoundedCtrl;',
+    '  o->buf = static_cast<uint8_t *>(',
+    '      std::malloc(LIBUSB_CONTROL_SETUP_SIZE + length));',
+    '  o->t = libusb_alloc_transfer(0);',
+    '  if (!o->buf || !o->t) {',
+    '    if (o->t)',
+    '      libusb_free_transfer(o->t);',
+    '    std::free(o->buf);',
+    '    delete o;',
+    '    return LIBUSB_ERROR_NO_MEM;',
+    '  }',
+    '  libusb_fill_control_setup(o->buf, request_type, 5, value, index,',
+    '                            static_cast<uint16_t>(length));',
+    '  const bool is_read = (request_type & LIBUSB_ENDPOINT_IN) != 0;',
+    '  if (!is_read && length)',
+    '    std::memcpy(o->buf + LIBUSB_CONTROL_SETUP_SIZE, data, length);',
+    '  libusb_fill_control_transfer(o->t, _dev_handle, o->buf, bounded_ctrl_cb, o,',
+    '                               USB_TIMEOUT);',
+    '  if (libusb_submit_transfer(o->t) != 0) {',
+    '    libusb_free_transfer(o->t);',
+    '    std::free(o->buf);',
+    '    delete o;',
+    '    return LIBUSB_ERROR_IO;',
+    '  }',
+    '  const auto deadline =',
+    '      std::chrono::steady_clock::now() + std::chrono::seconds(2);',
+    '  while (!o->done.load(std::memory_order_acquire) &&',
+    '         std::chrono::steady_clock::now() < deadline)',
+    '    if (!pump_once(100))',
+    '      break;',
+    '  if (!o->done.load(std::memory_order_acquire)) {',
+    '    libusb_cancel_transfer(o->t);',
+    '    const auto cancel_deadline =',
+    '        std::chrono::steady_clock::now() + std::chrono::seconds(2);',
+    '    while (!o->done.load(std::memory_order_acquire) &&',
+    '           std::chrono::steady_clock::now() < cancel_deadline)',
+    '      if (!pump_once(100))',
+    '        break;',
+    '  }',
+    '  if (!o->done.load(std::memory_order_acquire)) {',
+    '    /* The driver will not complete even the cancellation: leak the op (the',
+    '     * callback owns it) rather than free memory libusb still references, and',
+    '     * return instead of blocking forever as libusb_control_transfer would. */',
+    '    _logger->error("USB: control transfer stuck after cancel; leaking it");',
+    '    return LIBUSB_ERROR_TIMEOUT;',
+    '  }',
+    '  const int result =',
+    '      (o->status == LIBUSB_TRANSFER_COMPLETED) ? o->actual : LIBUSB_ERROR_IO;',
+    '  if (is_read && result == static_cast<int>(length))',
+    '    std::memcpy(data, o->buf + LIBUSB_CONTROL_SETUP_SIZE, length);',
+    '  libusb_free_transfer(o->t);',
+    '  std::free(o->buf);',
+    '  delete o;',
+    '  return result;',
+    '}',
+])
+if 'control_bounded' in utext:
+    print('UsbTransport.cpp: bounded control already present')
+else:
+    for what, old in (('the include block', C_INC_OLD), ('write_bytes', C_WB_OLD)):
+        if utext.count(old) != 1:
+            sys.exit(f'UsbTransport.cpp: {what} moved; update patch-radio-usb.py')
+    utext = utext.replace(C_INC_OLD, C_INC_NEW).replace(C_WB_OLD, C_WB_NEW)
+    usb.write_text(utext, encoding='utf-8')
+    print('UsbTransport.cpp: control transfers bounded (control_bounded)')
+
+# RX shared state heap-owned (nekodrop). The bounded drain above leaks the URBs
+# on a stuck/yanked adapter and lets rx_loop return; the callback target must
+# outlive that return and own its callbacks, or a late URB completion runs on a
+# freed stack frame (use-after-free). Allocate AsyncRxShared on the heap, point
+# cb/stop at owned copies, and leak the whole state when the drain is stuck so
+# any late callback writes live memory. `sh` stays a reference so the rest of
+# the ring is unchanged.
+usb = root / 'upstream' / 'devourer' / 'src' / 'UsbTransport.cpp'
+utext = usb.read_text(encoding='utf-8')
+RX_STRUCT_OLD = NL.join([
+    'struct AsyncRxShared {',
+    '  const std::function<void(const uint8_t *, int)> *cb;',
+    '  const std::function<bool()> *stop;',
+])
+RX_STRUCT_NEW = NL.join([
+    'struct AsyncRxShared {',
+    '  const std::function<void(const uint8_t *, int)> *cb;',
+    '  const std::function<bool()> *stop;',
+    '  /* Owned callback copies (nekodrop): the shared state is heap-owned and',
+    '   * leaked on a stuck drain, so cb/stop must not dangle when the caller',
+    '   * frame unwinds. cb/stop point at these. */',
+    '  std::function<void(const uint8_t *, int)> cb_store;',
+    '  std::function<bool()> stop_store;',
+])
+RX_ALLOC_OLD = '  AsyncRxShared sh{&on_data, &should_stop};' + NL
+RX_ALLOC_NEW = NL.join([
+    '  /* Heap-owned (nekodrop): a stuck/yanked drain leaks the URBs and keeps',
+    '   * this state alive so late callbacks write live memory; cb/stop are',
+    '   * owned copies, not pointers into the caller frame. */',
+    '  auto sh_owner = std::make_unique<AsyncRxShared>();',
+    '  sh_owner->cb_store = on_data;',
+    '  sh_owner->stop_store = should_stop;',
+    '  sh_owner->cb = &sh_owner->cb_store;',
+    '  sh_owner->stop = &sh_owner->stop_store;',
+    '  AsyncRxShared &sh = *sh_owner;',
+    '',
+])
+RX_LEAK_OLD = '  const bool rx_stuck = sh.active > 0;' + NL
+RX_LEAK_NEW = NL.join([
+    '  const bool rx_stuck = sh.active > 0;',
+    '  if (rx_stuck)',
+    '    sh_owner.release(); /* keep the shared state alive for late URB callbacks */',
+])
+if 'sh_owner' in utext:
+    print('UsbTransport.cpp: RX shared state already heap-owned')
+else:
+    for what, old in (('the AsyncRxShared struct', RX_STRUCT_OLD),
+                      ('the RX shared allocation', RX_ALLOC_OLD),
+                      ('the RX stuck leak', RX_LEAK_OLD)):
+        if utext.count(old) != 1:
+            sys.exit(f'UsbTransport.cpp: {what} moved; update patch-radio-usb.py')
+    utext = (utext.replace(RX_STRUCT_OLD, RX_STRUCT_NEW)
+                  .replace(RX_ALLOC_OLD, RX_ALLOC_NEW)
+                  .replace(RX_LEAK_OLD, RX_LEAK_NEW))
+    usb.write_text(utext, encoding='utf-8')
+    print('UsbTransport.cpp: RX shared state heap-owned (leak-safe callbacks)')

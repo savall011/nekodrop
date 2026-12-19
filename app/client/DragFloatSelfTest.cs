@@ -247,6 +247,22 @@ static class DragFloatSelfTest
         auto.Start(targets, t0, TimeSpan.FromSeconds(12));
 
         var liveAir = new Device { Id = "air-1", Name = "iPhone", Protocol = "airdrop" };
+        var twins = new DefaultAutoDispatch();
+        twins.Start([targets[0]], t0);
+        var busyTwin = new Device { Id = "air-2", Name = "iPhone", Busy = true };
+        Check(twins.Poll([liveAir, busyTwin], protoSettings, t0).Count == 0 && twins.Disabled.Count == 1,
+            "an idle namesake cannot win by availability");
+        Check(twins.Poll([liveAir], protoSettings, t0.AddSeconds(1)).Count == 0 && twins.Disabled.Count == 1,
+            "a disappearing namesake cannot resolve ambiguity");
+        twins.Start([targets[0]], t0);
+        liveAir.MarkStale();
+        Check(twins.Poll([liveAir], protoSettings, t0).Count == 0 && twins.IsWaiting, "wait for fresh discovery");
+        liveAir.ClearStale();
+        Check(twins.Poll([liveAir], protoSettings, t0).Count == 1, "a fresh selection can dispatch again");
+        twins.Start([targets[0]], t0);
+        busyTwin.MarkStale();
+        Check(twins.Poll([busyTwin, liveAir], protoSettings, t0).Single() == liveAir,
+            "a stale address cannot block a fresh receiver");
         var ready0 = auto.Poll([liveAir], protoSettings, t0);
         Check(ready0.Count == 1 && ready0[0].Id == "air-1", "online default device dispatches immediately");
         Check(auto.IsWaiting && auto.Pending.Count == 1 && auto.Pending[0].Key == "ls:1", "offline enabled default device enters wait queue");

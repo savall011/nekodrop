@@ -5,7 +5,8 @@
 Starts two engines in --loopback mode on ::1: one receives (--take-all), the
 other finds it as a fixed peer, sends a small file, a 3 MB file with a
 non-ASCII name and a FileIcon preview, then a link. Every file must arrive with
-the same SHA-256. Needs IPv6 loopback (any Windows install has it).
+the same SHA-256. A same-name replacement must receive neither files nor links.
+Needs IPv6 loopback (any Windows install has it).
 
     python scripts/test-airdrop-loopback.py [path\\to\\nekodrop-airdrop.exe]
 """
@@ -42,8 +43,10 @@ class Engine:
         self.role = role
         self.events = queue.Queue()
         self.log = work / f'{role}.log'
+        env = os.environ.copy()
+        env.pop('NEKODROP_IDENTITY', None)  # Each fixture must use its own temporary identity.
         self.proc = subprocess.Popen([str(exe), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=open(self.log, 'wb'), cwd=work)
+                                     stderr=open(self.log, 'wb'), cwd=work, env=env)
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
@@ -71,10 +74,10 @@ class Engine:
                 continue
             if e.get('event') in ('fatal', 'error'):
                 raise SystemExit(f'{self.role}: {e}')
-            if e.get('event') == 'send' and e.get('state') in ('failed', 'declined', 'cancelled'):
-                raise SystemExit(f'{self.role}: send ended: {e}')
             if want(e):
                 return e
+            if e.get('event') == 'send' and e.get('state') in ('failed', 'declined', 'cancelled'):
+                raise SystemExit(f'{self.role}: send ended: {e}')
         raise SystemExit(f'{self.role}: no {what} within {TIMEOUT} s; see {self.log}')
 
     def stop(self):
@@ -118,10 +121,30 @@ def main():
         if peer.get('name') != 'Loopback Receiver':
             raise SystemExit(f'unexpected receiver name: {peer}')
 
+        target = peer['targetId']
+        if not target or target == peer['id']:
+            raise SystemExit('expected a separate discovery handle')
+
         for n, (files, extra) in enumerate([([small], {}), ([big], {'icon': icon})], 1):
-            sender.do(do='send', id=f't{n}', peer=peer['id'], files=[str(f) for f in files], **extra)
-            sender.wait(lambda e, n=n: e.get('event') == 'send' and e.get('id') == f't{n}' and e.get('state') == 'sent',
-                        f'send t{n} sent')
+            sender.do(do='send', id=f't{n}', peer=peer['id'] if n == 1 else target, files=[str(f) for f in files], **extra)
+            expected = sum(f.stat().st_size for f in files)
+            previous = 0
+            while True:
+                event = sender.wait(lambda e, n=n: e.get('event') == 'send' and e.get('id') == f't{n}',
+                                    f'send t{n} progress')
+                state = event.get('state')
+                if state in ('failed', 'declined', 'cancelled'):
+                    raise SystemExit(f'send t{n} ended: {event}')
+                if state not in ('sending', 'finishing', 'sent'):
+                    continue
+                done = event['done']
+                if event['total'] != expected or not previous <= done <= expected:
+                    raise SystemExit(f'send t{n} expected {expected} file bytes, got {event}')
+                previous = done
+                if state == 'sent':
+                    if done != expected:
+                        raise SystemExit(f'send t{n} incomplete: {done}/{expected}')
+                    break
             stored = receiver.wait(lambda e: e.get('event') == 'stored', 'stored')
             folder = Path(stored['folder'])
             for f, name in zip(files, stored['names']):
@@ -130,9 +153,46 @@ def main():
                     raise SystemExit(f'{f.name}: stored {got} does not match')
             print(f'send t{n}: {", ".join(stored["names"])} arrived intact')
 
-        sender.do(do='send', id='t3', peer=peer['id'], urls=['https://example.com/nekodrop'])
+        sender.do(do='send', id='t3', peer=target, urls=['https://example.com/nekodrop'])
         sender.wait(lambda e: e.get('event') == 'send' and e.get('id') == 't3' and e.get('state') == 'sent', 'link sent')
         print('link sent')
+        # Keep the sender and its discovery result. Replace the receiver at
+        # the same endpoint with a namesake that has a different TLS identity.
+        receiver.stop()
+        receiver = Engine(exe, 'replacement', ['--loopback', '--take-all', '--name', 'Loopback Receiver',
+                                                '--port', str(PORT), '--outdir', str(inbox),
+                                                '--keys', str(work / 'keys-other')], work)
+        ready = receiver.wait(lambda e: e.get('event') == 'receiving' and e.get('on'), 'replacement')
+        if ready.get('port') != PORT:
+            raise SystemExit('replacement did not bind the original port')
+        for tx, destination, payload in [('t4', target, {'files': [str(small)], 'icon': icon}),
+                                         ('t5', peer['id'], {'urls': ['https://example.com/changed']})]:
+            sender.do(do='send', id=tx, peer=destination, **payload)
+            sender.wait(lambda e: e.get('event') == 'send' and e.get('id') == tx
+                        and e.get('state') == 'failed' and e.get('reason') == 'receiver_changed',
+                        f'{tx} refused before /Ask')
+        print('same-name replacement refused for files and links')
+
+        sender.do(do='look', on=False)
+        sender.wait(lambda e: e.get('event') == 'looking' and not e['on'], 'search stopped')
+        sender.do(do='look', on=True)
+        fresh = sender.wait(lambda e: e.get('event') == 'peer', 'replacement peer')
+        if fresh['id'] != peer['id'] or fresh['targetId'] == target:
+            raise SystemExit('rediscovery must replace the handle even at the same address')
+        sender.do(do='send', id='t6', peer=target, files=[str(small)])
+        sender.wait(lambda e: e.get('event') == 'send' and e.get('id') == 't6'
+                    and e.get('state') == 'failed' and e.get('reason') == 'gone', 'expired handle rejected')
+        print('expired selection refused after rediscovery')
+
+        # A fresh, explicit selection works. Its request must be the first
+        # one the replacement sees, with no stale URL, preview or filename.
+        sender.do(do='send', id='t7', peer=fresh['targetId'], files=[str(big)])
+        asked = receiver.wait(lambda e: e.get('event') == 'asked', 'first request on replacement')
+        if [f['name'] for f in asked['files']] != [big.name] or asked.get('links') or asked.get('icon'):
+            raise SystemExit('replacement received an unexpected request')
+        sender.wait(lambda e: e.get('event') == 'send' and e.get('id') == 't7' and e.get('state') == 'sent',
+                    'new selection sent')
+        print('fresh selection reached the replacement')
         ok = True
     finally:
         for e in (sender, receiver):

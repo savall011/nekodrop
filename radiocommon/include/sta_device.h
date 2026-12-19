@@ -53,6 +53,7 @@ public:
   virtual bool sta_remove_rx_ba(unsigned tid) = 0;
   /* Optional Station TX A-MPDU / Block Ack on TID 0 (gated by StaConfig::block_ack). */
   virtual bool sta_tx_agg_capable() const { return false; }
+  virtual bool sta_fw_ba() const { return false; }
   virtual bool sta_tx_agg_setup() { return false; }
   virtual bool sta_tx_agg_enable(bool /*on*/) { return false; }
   virtual bool sta_tx_agg_flush() { return false; }
@@ -108,6 +109,7 @@ public:
   }
   bool sta_remove_rx_ba(unsigned tid) override { return _dev.sta_remove_rx_ba(tid); }
   bool sta_tx_agg_capable() const override { return _dev.sta_tx_agg_capable(); }
+  bool sta_fw_ba() const override { return fw_ba_impl(_dev, 0); }
   bool sta_tx_agg_setup() override { return _dev.sta_tx_agg_setup(); }
   bool sta_tx_agg_enable(bool on) override { return _dev.sta_tx_agg_enable(on); }
   bool sta_tx_agg_flush() override { return _dev.sta_tx_agg_flush(); }
@@ -125,6 +127,10 @@ public:
   bool sta_pause(bool pause) override { return _dev.sta_pause(pause); }
 
 private:
+  template <class D>
+  static auto fw_ba_impl(const D &d, int) -> decltype(d.sta_fw_ba()) { return d.sta_fw_ba(); }
+  template <class D>
+  static bool fw_ba_impl(const D &, long) { return false; }
   template <class D>
   static auto tx_batched_impl(D &d, const uint8_t *frame, size_t len, const TxRate &rate, bool encrypt, bool kick, int)
       -> decltype(d.sta_transmit(frame, len, rate, encrypt, kick)) {

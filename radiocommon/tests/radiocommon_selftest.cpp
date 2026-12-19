@@ -8,6 +8,7 @@
 
 #include "dma_runs.h"
 #include "radiocommon/radio_json.h"
+#include "wifi_scan_policy.h"
 
 namespace {
 
@@ -80,12 +81,32 @@ void test_dma_runs_allocator() {
   assert(!runs.take(1).has_value());
 }
 
+void test_wifi_scan_policy() {
+  const uint8_t home[] = {'H', 'o', 'm', 'e'}, zeros[4] = {};
+  std::string name;
+  wifi_scan::note_ssid(name, zeros, 0);
+  assert(name.empty());
+  wifi_scan::note_ssid(name, home, 4); /* the answer to the probe */
+  wifi_scan::note_ssid(name, home, 0); /* the hidden network's next beacons */
+  wifi_scan::note_ssid(name, zeros, 4);
+  assert(name == "Home");
+
+  using wifi_scan::must_wait;
+  assert(must_wait(true, false, 0, 0));
+  assert(must_wait(true, false, 0, 9999999));
+  assert(!must_wait(true, false, 0, 10000000));
+  assert(must_wait(false, true, 1000000, 5000000));
+  assert(!must_wait(false, true, 3000000, 5000000));
+  assert(!must_wait(false, false, 0, 0)); /* no network to join, or the join failed */
+}
+
 } // namespace
 
 int main() {
+  test_wifi_scan_policy();
   test_radio_json_events();
   test_radio_json_commands();
   test_dma_runs_allocator();
-  std::printf("PASS: radiocommon_selftest (NPP-Radio v1 JSON events/commands + DmaRuns)\n");
+  std::printf("PASS: radiocommon_selftest (NPP-Radio v1 JSON events/commands + DmaRuns + Wi-Fi scan policy)\n");
   return 0;
 }

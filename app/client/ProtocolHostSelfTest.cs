@@ -107,6 +107,13 @@ static class ProtocolHostSelfTest
         Check(created["b"].Disposed, "dispose unloads every engine");
         Check(resident.Disposed, "dispose ends resident engines too");
 
+        var peer = new Device { Id = "ls:1", Name = "NOVASTUDIO", Protocol = LocalSendEngine.ProtocolName };
+        Check(peer.RadarStatus == "LocalSend" && peer.Name == "NOVASTUDIO", "radar identifies the route without renaming");
+        peer.Protocol = "airdrop";
+        Check(peer.RadarStatus == "AirDrop", "radar follows protocol changes");
+        peer.Status = "42%";
+        Check(peer.RadarStatus == "42%", "transfer status takes priority");
+
         // The ask toast names the protocol a request came in on (it said "Quick Share" for every bridge).
         Check(App.ProtocolDisplayName(null) == "AirDrop", "an AirDrop request is named AirDrop");
         Check(App.ProtocolDisplayName(LocalSendEngine.ProtocolName) == "LocalSend", "a LocalSend request is named LocalSend");

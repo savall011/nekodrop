@@ -19,7 +19,8 @@ if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
 & $tools.CMake --build $build
 if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 
-$fwSource = "$repo\third_party\ForbiddenItlwm\itlwm\firmware"
+$intel = if ($env:NEKODROP_INTEL_FIRMWARE_ROOT) { $env:NEKODROP_INTEL_FIRMWARE_ROOT } else { "$repo\third_party\ForbiddenItlwm" }
+$fwSource = "$intel\itlwm\firmware"
 $fwDest = "$build\firmware"
 New-Item -ItemType Directory -Force $fwDest | Out-Null
 foreach ($f in 'iwlwifi-Qu*-68.ucode', 'iwlwifi-cc-a0-68.ucode', 'iwlwifi-so-a0-*-68.ucode', 'iwlwifi-ty-a0-*-68.ucode', 'iwlwifi-*.pnvm') {
@@ -43,7 +44,7 @@ Get-ChildItem "$repo\third_party\firmware" -Filter 'iwlwifi-sc-*.ucode' -ErrorAc
 # Ma-gf (AX211 on Meteor Lake, 8086:7E40): from linux-firmware too.
 Get-ChildItem "$repo\third_party\firmware" -Filter 'iwlwifi-ma-*' -ErrorAction SilentlyContinue |
   Copy-Item -Destination $fwDest -Force
-Copy-Item "$repo\third_party\ForbiddenItlwm\iwlwifi-firmware-license" "$fwDest\LICENSE.iwlwifi-firmware" -Force
+Copy-Item "$intel\iwlwifi-firmware-license" "$fwDest\LICENSE.iwlwifi-firmware" -Force
 
 & "$build\iwx_selftest.exe" $fwDest
 if ($LASTEXITCODE -ne 0) { throw 'self-test failed' }

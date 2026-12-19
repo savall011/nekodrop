@@ -18,7 +18,12 @@ internal static partial class AppleIdSession
     static string WirDropDevice => Path.Combine(LocalAppData, "WirDrop", "device.txt");
     static string VirtualStoreAdi => Path.Combine(LocalAppData, "VirtualStore", "ProgramData", "Apple Computer", "iTunes", "adi");
     const string WirDropRegistryKey = @"Software\WirDrop";
-    static string Exe => Path.Combine(AppContext.BaseDirectory, "appleid", "appleid.exe");
+    static string StandardExe => Path.Combine(AppContext.BaseDirectory, "appleid", "appleid.exe");
+    static string PlusExe => Path.Combine(AppContext.BaseDirectory, "appleid-plus", "appleid-plus.exe");
+    internal static bool PlusSelected => Modules.Has(Modules.AppleIdPlus) &&
+        System.Windows.Application.Current is App app && app.Settings.AppleIdPlusOn;
+    internal static bool PlusActive => PlusSelected && File.Exists(PlusExe);
+    static string Exe => PlusSelected ? PlusExe : StandardExe;
 
     /// <summary>appleid.exe is installed (it needs Rust at build time).</summary>
     internal static bool CanSignIn => File.Exists(Exe);
@@ -45,7 +50,7 @@ internal static partial class AppleIdSession
     {
         var toolDir = Path.GetDirectoryName(Exe);
         if (string.IsNullOrEmpty(toolDir)) return;
-        foreach (var name in new[] { "appleid", "appleid-anisette" })
+        foreach (var name in new[] { "appleid", "appleid-plus", "appleid-anisette" })
         {
             foreach (var p in Process.GetProcessesByName(name))
             {

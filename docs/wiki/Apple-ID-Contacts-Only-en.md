@@ -18,26 +18,36 @@ AirDrop works fine without this; you just have to ask people to set AirDrop to E
 
 ## Turning it on
 
-1. Settings → **Accounts**, turn on **Apple ID and Contacts Only** (Experimental) at the top.
+1. Open **Settings → Accounts** from the left sidebar and turn on **Apple ID and Contacts Only** (Experimental) at the top.
 2. Under **Who can send to me**, choose **Contacts Only**.
 3. Get an "AirDrop identity" in one of the two ways below.
 
-Afterwards you can also click the AirDrop logo at the top left of the main panel to switch between **Receiving Off / Contacts Only / Everyone**.
+Afterwards you can also use the status dropdown at the top of the main panel to switch between **Receiving Off / Contacts Only / Everyone**.
 
 ## Way 1: Sign in with Apple ID
 
 Click **Sign in with Apple ID…**, enter your Apple ID (e-mail or phone) and password, then the 6-digit code shown on your Apple devices or sent to your phone.
 
 - nekodrop asks Apple for an AirDrop certificate as a Mac does, renews it automatically, and reads your iCloud contacts.
+- After signing in, you can also click **Import contacts (.vcf)…** at any time to add or refresh your contacts list.
 - **The first sign-in** downloads a component of iCloud for Windows from Apple (about 160 MB, once; iCloud is not installed). It can take a few minutes.
 - **The password is used once and never stored**; the session is kept encrypted for your Windows account on this PC. Your Apple ID and password go only to Apple.
 - Sign-in is based on WirDrop (MIT).
+
+### Apple ID Plus (`v3.3.5+`, optional, for hardware security keys)
+
+If your Apple ID uses **hardware security keys (FIDO)**, standard sign-in is rejected by Apple. Starting in `v3.3.5`, you can try the optional **Apple ID Plus** account plugin ([#541](https://github.com/zheznanohana/nekodrop/issues/541); see [APPLE-ID-PLUS.md](https://github.com/zheznanohana/nekodrop/blob/main/docs/APPLE-ID-PLUS.md) for architecture and limits):
+
+1. Install **Apple ID Plus** under **Settings → Plugins → Account** and apply changes.
+2. Go back to **Settings → Accounts** and **explicitly enable Apple ID Plus** in Apple ID settings before signing in.
+
+Installing the plugin alone does not change how sign-in works; disabling or removing it, or an unavailable module list, falls back to standard sign-in. Note that module switching was verified offline and has not been tested with every security key or account configuration.
 
 ### Common sign-in failures
 
 | Message / symptom | Cause and fix |
 |---|---|
-| Mentions **Advanced Data Protection (ADP)** or FIDO / hardware security keys (error `-22410`) | Apple's legacy sign-in rejects such accounts. Use "Import from a Mac" instead ([#98](https://github.com/zheznanohana/nekodrop/issues/98); security-key support: [#89](https://github.com/zheznanohana/nekodrop/issues/89)) |
+| Mentions **Advanced Data Protection (ADP)** or FIDO / hardware security keys (error `-22410`) | Apple's legacy sign-in rejects such accounts. For FIDO security keys you can try optional **Apple ID Plus** (`v3.3.5+`), or use "Import from a Mac" instead ([#98](https://github.com/zheznanohana/nekodrop/issues/98); security-key support: [#89](https://github.com/zheznanohana/nekodrop/issues/89)) |
 | "Apple does not accept iCloud for Windows 7.21's component for this account" | A known current limit. For now import a certificate from a Mac, or receive from Everyone |
 | "AOSKit.dll was replaced by a newer iCloud's 64-bit one" | Delete the folder `%LOCALAPPDATA%\WirDrop\icloud` and sign in again; it's downloaded again |
 | `-22410` without Advanced Data Protection | Data left by an old iTunes / iCloud on the PC can cause it. Newer versions move it to a backup and try again, so update first ([#244](https://github.com/zheznanohana/nekodrop/issues/244)) |
@@ -51,7 +61,7 @@ Click **Sign in with Apple ID…**, enter your Apple ID (e-mail or phone) and pa
 For people with a Mac signed in to their Apple ID, or when Apple ID sign-in doesn't work.
 
 1. On the Mac, export `certificate.pem`, `key.pem` and `validation_record.cms` with seemoo-lab's [airdrop-keychain-extractor](https://github.com/seemoo-lab/airdrop-keychain-extractor) (SIP must be partly off for it).
-2. In nekodrop, click **Import from a Mac…**, pick the folder with those three files and, optionally, your contacts as a `.vcf`. If `key.pem` is encrypted (the extractor asks for a passphrase when it writes it), a passphrase field appears.
+2. In **Settings → Accounts**, click **Import from a Mac…**, pick the folder with those three files and, optionally, your contacts as a `.vcf`. If `key.pem` is encrypted (the extractor asks for a passphrase when it writes it), a passphrase field appears automatically so you can unlock it on import.
 3. To add or refresh the contacts later, click **Import contacts (.vcf)…**. This also works if you signed in with an Apple ID.
 4. Export again when the certificate expires.
 

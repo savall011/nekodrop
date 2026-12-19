@@ -267,11 +267,11 @@ static class ModeTransitionSelfTest
         Check(StationTap.IsKnownName("nekodrop") && StationTap.IsKnownName("NEKODROP-TAP") &&
               StationTap.IsKnownName("nekodrop-tap-backup") && !StationTap.IsKnownName("Ethernet"),
               "StationTap recognizes all station adapter aliases");
-        Check(CardCatalog.ManualProfile(@"PCI\VEN_14C3&DEV_7920", "mt7922") is { Capabilities.SupportsConcurrentWifi: false } &&
+        Check(CardCatalog.ManualProfile(@"PCI\VEN_14C3&DEV_7920", "mt7922") is { Capabilities.SupportsConcurrentWifi: true } &&
               CardCatalog.ManualProfile(@"PCI\VEN_14C3&DEV_7961", "mt7922") is { Capabilities.SupportsConcurrentWifi: false } &&
               CardCatalog.ManualProfile(@"PCI\VEN_14C3&DEV_0608", "mt7922") is { Capabilities.SupportsConcurrentWifi: false } &&
               CardCatalog.ManualProfile(@"PCI\VEN_14C3&DEV_7922", "mt7922") is { Capabilities.SupportsConcurrentWifi: true },
-              "manual mt7922 selection preserves OnDemand safety guard on MT7920 and MT7921 chips");
+              "manual mt7922 selection preserves OnDemand safety guard on MT7921 chips");
         Check(StationTap.RoutableIpv4(System.Net.IPAddress.Parse("192.168.10.5")) &&
               !new[] { "169.254.1.9", "0.0.0.0", "127.0.0.1", "fe80::8" }
                   .Select(System.Net.IPAddress.Parse).Any(StationTap.RoutableIpv4),

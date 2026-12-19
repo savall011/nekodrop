@@ -1,6 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/nekodrop-engine",
+    "crates/nekodrop-flclash-shim",
+    "crates/nekodrop-gpui",
+    "crates/nekodrop-mcp",
     "crates/nekodrop-mta",
     "crates/nekodrop-xiaomi",
     "crates/nekodrop-huaweishare",
@@ -14,6 +18,11 @@ members = [
     "crates/nekodrop-core",
     "crates/nekodrop-cli",
     "crates/nekodrop-airdrop",
+    "crates/nekodrop-media",
+    "crates/nekodrop-win-platform",
+    "crates/nekodrop-win-shell",
+    "crates/nekodrop-desktop",
+    "crates/nekodrop-plugin-host",
 ]
 
 [workspace.package]
@@ -29,9 +38,18 @@ codegen-units = 1
 
 [workspace.dependencies]
 base64 = "0.22"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 hex = "0.4"
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 regex = "1.11"
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls-native-roots",
+    "http2",
+    "charset",
+    "cookies",
+    "system-proxy",
+    "gzip",
+] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
@@ -57,6 +75,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
+    "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
@@ -67,3 +86,12 @@ nekodrop-contracts = { path = "crates/nekodrop-contracts" }
 nekodrop-plugin-sdk = { path = "crates/nekodrop-plugin-sdk" }
 nekodrop-core = { path = "crates/nekodrop-core" }
 nekodrop-transfer = { path = "crates/nekodrop-transfer" }
+nekodrop-media = { path = "crates/nekodrop-media" }
+nekodrop-win-platform = { path = "crates/nekodrop-win-platform" }
+nekodrop-win-shell = { path = "crates/nekodrop-win-shell" }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release.package.tauri-runtime]
+opt-level = 2
+[profile.release.package.tauri-runtime-wry]
+opt-level = 2

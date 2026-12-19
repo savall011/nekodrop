@@ -146,7 +146,7 @@ impl ControlPipeServer {
 
         let q_writer = queue.clone();
         let mut writer_stop = stop.clone();
-        let write_task = tokio::spawn(async move {
+        let mut write_task = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     line = q_writer.pop() => {
@@ -190,6 +190,9 @@ impl ControlPipeServer {
         loop {
             line.clear();
             tokio::select! {
+                // A read-only subscriber never sends a command. Release
+                // the read half too when the writer times out (#518).
+                _ = &mut write_task => break,
                 res = reader.read_line(&mut line) => {
                     match res {
                         Ok(0) | Err(_) => break,
@@ -293,6 +296,47 @@ mod tests {
         q.push("c".into());
         assert_eq!(q.pop().await, "b");
         assert_eq!(q.pop().await, "c");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stalled_read_only_client_is_disconnected() {
+        use tokio::net::windows::named_pipe::ClientOptions;
+        use tokio::time::{timeout, Duration};
+
+        let name = format!(r"\\.\pipe\nekodrop-stall-{}", uuid::Uuid::new_v4());
+        let pipe = create_secured_pipe(&name, true).unwrap();
+        let mut reader = ClientOptions::new()
+            .read(true)
+            .write(false)
+            .open(&name)
+            .unwrap();
+        pipe.connect().await.unwrap();
+        let srv = ControlPipeServer::with_path(name);
+        let (_stop, rx) = tokio::sync::watch::channel(false);
+        // A read-only subscriber never sends a command. Fill the pipe with
+        // several snapshots and keep the client open past the write deadline.
+        let serve = srv.serve_client(
+            pipe,
+            1,
+            serde_json::json!({"scan": "x".repeat(65536)}),
+            Arc::new(|_, _| vec![]),
+            Arc::new(|_| {}),
+            rx,
+        );
+        let flood = async {
+            tokio::task::yield_now().await;
+            for _ in 0..8 {
+                srv.broadcast_state(&serde_json::json!({"scan": "x".repeat(65536)}));
+            }
+        };
+        let (result, _) = tokio::join!(timeout(Duration::from_secs(9), serve), flood);
+        result.expect("writer timeout must end the pending command read");
+        use tokio::io::AsyncReadExt;
+        let mut bytes = Vec::new();
+        let _ = timeout(Duration::from_secs(2), reader.read_to_end(&mut bytes))
+            .await
+            .expect("subscriber must see EOF or a pipe error");
     }
 
     #[cfg(windows)]

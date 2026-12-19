@@ -134,7 +134,7 @@ impl TransferHistory {
         let Ok(text) = fs::read_to_string(path) else {
             return Vec::new();
         };
-        let Ok(mut items) = serde_json::from_str::<Vec<TransferRecord>>(&text) else {
+        let Ok(mut items) = serde_json::from_str::<Vec<TransferRecord>>(text.trim_start_matches('\u{feff}')) else {
             return Vec::new();
         };
         items.truncate(Self::MAX_ENTRIES);
@@ -146,6 +146,73 @@ impl TransferHistory {
     pub fn save(path: &Path, items: &[TransferRecord]) -> io::Result<()> {
         let kept = &items[..items.len().min(Self::MAX_ENTRIES)];
         crate::persistence::save_json(path, kept)
+    }
+
+    /// Extracts a safe `http(s)` URL from a stored `.url` shortcut, `.webloc`
+    /// plist, or small (<=4 KiB) `.txt` file, returning `""` for anything else.
+    pub fn try_read_url_file(path: &Path) -> String {
+        let Ok(meta) = fs::metadata(path) else {
+            return String::new();
+        };
+        if !meta.is_file() {
+            return String::new();
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext == "url" {
+            let Ok(text) = fs::read_to_string(path) else {
+                return String::new();
+            };
+            for line in text.lines() {
+                if let Some(rest) = line
+                    .get(..4)
+                    .filter(|p| p.eq_ignore_ascii_case("URL="))
+                    .and_then(|_| line.get(4..))
+                {
+                    let url = rest.trim();
+                    return if Self::is_web_url(url) {
+                        url.to_string()
+                    } else {
+                        String::new()
+                    };
+                }
+            }
+        } else if ext == "webloc" {
+            let Ok(text) = fs::read_to_string(path) else {
+                return String::new();
+            };
+            if let Ok(re) = regex::Regex::new(r"(?i)<string>\s*(https?://[^<\s]+)\s*</string>") {
+                if let Some(caps) = re.captures(&text) {
+                    let raw = caps[1]
+                        .trim()
+                        .replace("&amp;", "&")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&quot;", "\"")
+                        .replace("&#39;", "'");
+                    return if Self::is_web_url(&raw) {
+                        raw
+                    } else {
+                        String::new()
+                    };
+                }
+            }
+        } else if ext == "txt" && meta.len() <= 4096 {
+            let Ok(text) = fs::read_to_string(path) else {
+                return String::new();
+            };
+            let url = text.trim_start_matches('\u{feff}').trim();
+            if crate::transfers::is_sendable_url(url)
+                && !url.contains(['<', '>', '"'])
+                && Self::is_web_url(url)
+            {
+                return url.to_owned();
+            }
+        }
+        String::new()
     }
 }
 
@@ -268,6 +335,20 @@ fn host_is_valid(host: &str) -> bool {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn mixed_text_is_not_a_shortcut() {
+        let dir = test_dir("mixed");
+        let file = dir.join("share.txt");
+        for s in ["标题 https://example.com/", "https://example.com/a 后记",
+                  "https://a.example/\r\nhttps://b.example/"] {
+            fs::write(&file, s).unwrap();
+            assert_eq!(TransferHistory::try_read_url_file(&file), "");
+            assert_eq!(crate::media_and_folders::ReceivedText::try_read_batch(&[&file]).as_deref(), Some(s));
+        }
+        fs::write(&file, "\u{feff} https://example.com/(a)\r\n").unwrap();
+        assert_eq!(TransferHistory::try_read_url_file(&file), "https://example.com/(a)");
+    }
 
     fn test_dir(name: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

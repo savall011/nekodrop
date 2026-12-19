@@ -1,45 +1,38 @@
-# File types NekoDrop can and cannot send
+# File types, web links, and clipboard support
 
-This is the sender-side contract, checked against the AirDrop engine's
-`airdrop/sender.py` on 2026-11-27. It is about the **object** selected in
-Explorer, not about the file extension.
+English · [简体中文](FILE-TYPES.zh-CN.md) · [Back to README](readme/README.en.md)
+
+This document describes how nekodrop's sender and receiver handle filesystem objects, web links, and clipboard items (across the Rust transfer layer `nekodrop-transfer` / `nekodrop-airdrop` and the GPUI desktop client). Sender validation checks the **filesystem object**, not an extension blacklist.
 
 ## Short version
 
-The engine accepts every **regular file**, whatever its extension. It has no
-extension blacklist. `UNIFORM_TYPES` only chooses the Apple UTI advertised to the
-receiver; an unknown extension falls back to `public.data` and still uploads.
+The engine accepts every **regular file**, regardless of extension. There is no extension blacklist. The UTI map only advertises an Apple Uniform Type Identifier hint to the receiver; any unknown extension falls back to `public.data` and still transfers normally.
 
-What it refuses is an object that `os.path.isfile()` does not accept, plus one
-send-level collision:
+Only the following filesystem objects are refused, plus one send-level name collision rule:
 
-| Refused object | Examples | Engine result | Client warning |
+| Refused object | Examples | Result | Client warning |
 |---|---|---|---|
-| Directory, package or bundle | any folder, `Rules`, `.app`, `.pvt`, `.photoslibrary`, `.rtfd`, `.bundle`, `.framework`, `.plugin`, `.kext`, `.xcodeproj`, `.xcworkspace`, `.playground`, `.dSYM`, `.xcassets`, `.lproj`, a directory-shaped `.pkg` | `not_a_file` | "不能直接发送文件夹" |
-| Directory reached through a junction or directory symlink | a junction such as `dir-junction` | `not_a_file` | "不能直接发送文件夹" |
-| Missing or moved path | a deleted download, a renamed file, an unavailable network path | `not_a_file` | "不能发送该文件" |
-| Non-regular filesystem object | `\\.\NUL`, `CON`, `NUL`, `COM1`, `LPT1`, `\\.\pipe\…`, an alternate data stream such as `file.txt:stream`, an invalid path with a NUL character | `not_a_file` | "不能发送该文件" |
-| Two selected files with the same base name (case-insensitive) | `a\same.txt` + `b\same.txt` | `same_name` | "不能一起发送同名文件" |
+| Directory, package, or bundle | any folder, `.app`, `.pvt`, `.photoslibrary`, `.rtfd`, `.bundle`, `.framework`, `.plugin`, `.kext`, `.xcodeproj`, `.xcworkspace`, `.playground`, `.dSYM`, `.xcassets`, `.lproj`, directory-shaped `.pkg` | `not_a_file` | Cannot send folders directly |
+| Directory reached through a junction or directory symlink | a junction such as `dir-junction` | `not_a_file` | Same as above |
+| Missing or moved path | deleted download, renamed file, unreachable network path | `not_a_file` | Cannot send this file |
+| Non-regular filesystem object | `\\.\NUL`, `CON`, `NUL`, `COM1`, `LPT1`, `\\.\pipe\…`, alternate data stream `file.txt:stream`, invalid path with NUL character | `not_a_file` | Cannot send this file |
+| Two selected files with the same base name (case-insensitive) | `a\same.txt` + `b\same.txt` | `same_name` | Cannot send files with the same name together |
 
-The last row is a send-level naming rule, not a file-type rule. A directory-shaped
-package is the same case as a directory: Windows reports it as a directory, so it
-cannot be sent as one item. A **flat** `.pkg`, `.zip`, `.dmg` or `.iso` file is a
-regular file and is accepted.
+The last row is a naming collision, not a file-type restriction. Directory-shaped bundles appear as directories on Windows and cannot be sent as a single item; **flat** `.pkg`, `.zip`, `.dmg`, and `.iso` files are regular files and send normally.
 
 ## What is accepted
 
-These all reached `sender.outgoing()` and produced a file entry:
+- Regular files with a known extension, unknown extension, or no extension;
+- Empty, read-only, hidden, and system files;
+- Windows shortcuts (`.lnk`) as opaque files;
+- Long paths (tested at 337+ characters);
+- Archives, documents, images, audio, video, installers, and disk images;
+- Symbolic links to regular files (sent as the target file's contents; the link itself is not preserved);
+- **Web links & shortcuts:** Direct HTTP / HTTPS URLs as well as dragged `.url` / `.webloc` files sent as native web links over AirDrop, LocalSend, and Quick Share (received link cards fetch Bilibili and YouTube titles/thumbnails where available);
+- **Clipboard items (`Ctrl+V` or *Paste*):** File lists, screenshots / bitmaps, web URLs, and plain text;
+- **Browser-dragged virtual images:** Dragging an image directly from a web browser onto the main panel automatically resolves and stages it for sending.
 
-- regular files with a known extension, an unknown extension, or no extension;
-- empty files, read-only files, hidden files and system files;
-- Windows shortcuts (`.lnk`) as ordinary opaque files;
-- long paths (tested at 337 characters);
-- ZIP and other archives as files;
-- a symbolic link to a regular file, treated as the file it points to (the link
-  itself is not preserved);
-- all ordinary documents, images, audio, video, installers and disk images.
-
-The UTI table is only a hint for the receiver:
+Common Apple UTI hints:
 
 | Extension | UTI |
 |---|---|
@@ -56,26 +49,15 @@ The UTI table is only a hint for the receiver:
 | `.zip` | `public.zip-archive` |
 | anything else | `public.data` |
 
-`public.data` is still transferable. iOS may save it without a preview or open
-it only through an app that handles the extension; that is a receiver UX limit,
-not a sender-side unsupported type. Adding an extension blacklist would break
-files that work today, so the client does not do that.
+`public.data` is still transferable. iOS may save it without an inline preview or open it through a compatible app; that is a receiver UX limit, not a sender restriction.
 
-## Per-file permission and busy files
+## Receiving, sorting, and clipboard behavior
 
-The type check does not open the file. A file that cannot be read because of
-permissions or another program holding it exclusively is accepted by the type
-check, then fails at send time as `unreadable`; it gets the same warning card with
-"文件无法读取" and the permission/busy-file explanation.
+- **Auto-sort by file type:** Enable *Sort by file type* in **Settings → General** to place incoming files automatically into category subfolders (images, videos, audio, documents, archives, etc.).
+- **Media format preference:** Choose Compatible (JPEG / H.264) or Original (HEIC / HEVC) with optional automatic sibling JPG creation for HEIC / Live Photos.
+- **Plain text & Apple Notes:** Plain text and Apple Notes received via AirDrop are copied automatically to the Windows clipboard.
+- **Preserve timestamps:** Optionally keep original file modification timestamps when saving.
 
-## Client rule
+## Permissions and locked files
 
-`SendRules.Check()` runs before the engine call and `SendRules.FromEngine()` runs
-on an engine `send` failure. Both return the same `SendProblem` record, and
-`WarningWindow` renders it. All sender file-type errors therefore use one card
-layout, one warning vocabulary and one exact sentence for an unsupported object:
-
-> 不支持该类型文件的发送操作。
-
-No "compress it to ZIP" or "select the files inside" replacement steps are shown
-for this warning.
+The initial type check does not open the file. A file that cannot be read due to permissions or an exclusive lock from another app fails at send time as `unreadable` and surfaces a clear permission/busy warning rather than being silently skipped.

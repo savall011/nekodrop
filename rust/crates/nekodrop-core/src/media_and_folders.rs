@@ -901,6 +901,7 @@ impl SendRules {
             "not_a_file" | "not_a_link" => "send.unsupportedType",
             "same_name" => "send.sameNameShort",
             "unreadable" => "send.unreadableShort",
+            "receiver_changed" | "gone" => "send.reselect",
             "mta_v1_receive_only" => "dev.mtaV1",
             _ => "send.genericFailure",
         }

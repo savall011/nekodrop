@@ -3,7 +3,7 @@
 //! receiver reads on every request, and the incoming transfers it holds.
 use crate::extract::{live_photos, Stored};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -108,6 +108,9 @@ pub struct Announced {
 pub struct Incoming {
     pub events: Arc<Events>,
     pub settings: Settings,
+    // The channel is already in use during /Ask and while iOS prepares the
+    // upload. Keep this separate from the elapsed upload timer for BLE yield.
+    pending: Mutex<HashSet<String>>,
     waiting: Mutex<HashMap<String, oneshot::Sender<bool>>>,
     active: Mutex<HashMap<String, Arc<Accepted>>>,
     receiving_since: Mutex<Option<Instant>>,
@@ -119,6 +122,7 @@ impl Incoming {
         Arc::new(Incoming {
             events,
             settings,
+            pending: Mutex::new(HashSet::new()),
             waiting: Mutex::new(HashMap::new()),
             active: Mutex::new(HashMap::new()),
             receiving_since: Mutex::new(None),
@@ -140,6 +144,7 @@ impl Incoming {
         address: Option<String>,
     ) -> (Arc<Accepted>, Option<oneshot::Receiver<bool>>) {
         let key = format!("r{}", self.next.fetch_add(1, Ordering::Relaxed));
+        self.pending.lock().unwrap().insert(key.clone());
         let rx = waits.then(|| {
             let (tx, rx) = oneshot::channel();
             self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), tx);
@@ -160,7 +165,16 @@ impl Incoming {
         self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
     }
 
+    pub fn busy(&self) -> bool {
+        !self.pending.lock().unwrap().is_empty() || self.receiving_for().is_some()
+    }
+
+    fn end_offer(&self, acc: &Accepted) {
+        self.pending.lock().unwrap().remove(&acc.key);
+    }
+
     pub fn answered(&self, acc: &Accepted, how: &str) {
+        if how != "accepted" { self.end_offer(acc); }
         self.events.say("answered", json!({"id": acc.key, "how": how, "peer": acc.addr(), "address": acc.addr()}));
     }
 
@@ -180,6 +194,7 @@ impl Incoming {
         tokio::spawn(async move {
             tokio::time::sleep(UPLOAD_DUE).await;
             if !acc.uploading.swap(true, Ordering::AcqRel) {
+                me.end_offer(&acc);
                 me.events.say("lost", json!({"id": acc.key, "reason": "nothing arrived", "peer": acc.addr(), "address": acc.addr()}));
             }
         });
@@ -191,6 +206,7 @@ impl Incoming {
         if acc.cancelled.load(Ordering::Acquire) || acc.uploading.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.end_offer(acc);
         self.events.say("lost", json!({"id": acc.key, "reason": "connection lost before upload", "peer": acc.addr(), "address": acc.addr()}));
     }
 
@@ -223,6 +239,7 @@ impl Incoming {
             }
             active.insert(acc.key.clone(), acc.clone());
         }
+        self.end_offer(&acc);
         if total.is_some() {
             *acc.total.lock().unwrap_or_else(|e| e.into_inner()) = total;
         }
@@ -233,12 +250,16 @@ impl Incoming {
                 *a = address;
             }
         }
+        if acc.links_stored.load(Ordering::Acquire) {
+            return Some(acc);
+        }
         let t = *acc.total.lock().unwrap_or_else(|e| e.into_inner());
         self.events.say("incoming", json!({"id": acc.key, "done": 0, "total": t, "peer": acc.addr(), "address": acc.addr()}));
         Some(acc)
     }
 
     pub fn progress(&self, acc: &Accepted, done: u64) {
+        if acc.links_stored.load(Ordering::Acquire) { return; }
         let now = Instant::now();
         {
             let mut said = acc.said.lock().unwrap_or_else(|e| e.into_inner());
@@ -248,7 +269,7 @@ impl Incoming {
             *said = Some(now);
         }
         let total = *acc.total.lock().unwrap_or_else(|e| e.into_inner());
-        // The archive is a little longer than the files in it.
+        // A peer may advertise a smaller estimate than the extracted payload.
         let shown = total.map_or(done, |t| done.min(t));
         self.events.say("incoming", json!({"id": acc.key, "done": shown, "total": total, "peer": acc.addr(), "address": acc.addr()}));
     }
@@ -275,8 +296,16 @@ impl Incoming {
         }
     }
 
-    pub fn stored(&self, acc: &Accepted, names: &[Stored]) {
+    // A mixed link offer was reported stored during /Ask. Its optional
+    // sidecar still owns a radio slot but must not start a second UI job.
+    fn finish_upload(&self, acc: &Accepted) -> bool {
+        self.end_offer(acc);
         self.active.lock().unwrap_or_else(|e| e.into_inner()).remove(&acc.key);
+        !acc.links_stored.load(Ordering::Acquire)
+    }
+
+    pub fn stored(&self, acc: &Accepted, names: &[Stored]) {
+        if !self.finish_upload(acc) { return; }
         let preserve = self.settings.lock().unwrap_or_else(|e| e.into_inner()).preserve_timestamps;
         let mut times = Map::new();
         if preserve {
@@ -301,13 +330,13 @@ impl Incoming {
     }
 
     pub fn failed(&self, acc: &Accepted, reason: &str) {
-        self.active.lock().unwrap_or_else(|e| e.into_inner()).remove(&acc.key);
+        if !self.finish_upload(acc) { return; }
         self.events.say("lost", json!({"id": acc.key, "reason": reason, "peer": acc.addr(), "address": acc.addr()}));
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     struct Shared(Arc<Mutex<Vec<u8>>>);
@@ -321,7 +350,7 @@ mod tests {
         }
     }
 
-    fn incoming() -> (Arc<Incoming>, Arc<Mutex<Vec<u8>>>) {
+    pub(crate) fn incoming() -> (Arc<Incoming>, Arc<Mutex<Vec<u8>>>) {
         let buf = Arc::new(Mutex::new(Vec::new()));
         let events = Arc::new(Events { out: Mutex::new(Box::new(Shared(buf.clone()))), closed: AtomicBool::new(false) });
         let settings = Arc::new(Mutex::new(SettingsData {
@@ -339,13 +368,48 @@ mod tests {
         (Incoming::new(events, settings), buf)
     }
 
-    fn lost_reasons(buf: &Arc<Mutex<Vec<u8>>>) -> Vec<String> {
+    pub(crate) fn lost_reasons(buf: &Arc<Mutex<Vec<u8>>>) -> Vec<String> {
         String::from_utf8_lossy(&buf.lock().unwrap_or_else(|e| e.into_inner()))
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter(|v| v["event"] == "lost")
             .map(|v| v["reason"].as_str().unwrap_or_default().to_string())
             .collect()
+    }
+
+    #[test]
+    fn incoming_has_priority_from_offer_until_last_transfer_ends() {
+        let (inc, _) = incoming();
+        let offer = || inc.open(Value::Null, Value::Null, &[], &[], false, false, String::new(), None).0;
+        assert!(!inc.busy());
+        let first = offer();
+        assert!(inc.busy());
+        inc.answered(&first, "accepted");
+        assert!(inc.busy() && inc.receiving_for().is_none());
+        let second = offer();
+        inc.answered(&second, "declined");
+        assert!(inc.busy());
+        inc.upload_started(Some(first.clone()), None, None).unwrap();
+        assert!(inc.busy() && inc.receiving_for().is_some());
+        inc.failed(&first, "cancelled");
+        assert!(!inc.busy());
+        let links = offer();
+        inc.stored(&links, &[]);
+        assert!(!inc.busy());
+    }
+
+    #[test]
+    fn link_sidecar_does_not_reopen_a_completed_receive() {
+        let (inc, buf) = incoming();
+        let (acc, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, String::new(), None);
+        inc.stored(&acc, &[]);
+        acc.links_stored.store(true, Ordering::Release);
+        let len = buf.lock().unwrap().len();
+        inc.upload_started(Some(acc.clone()), None, None).unwrap();
+        inc.progress(&acc, 12);
+        inc.stored(&acc, &[]);
+        assert!(!inc.busy());
+        assert_eq!(buf.lock().unwrap().len(), len);
     }
 
     #[test]

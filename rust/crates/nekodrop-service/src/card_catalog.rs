@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Complete 37-profile PCIe/USB Wi-Fi hardware catalog matching `app/service/CardCatalog.cs`
+//! Complete 40-profile PCIe/USB Wi-Fi hardware catalog matching `app/service/CardCatalog.cs`
 //! (v2.9.8), plus strict PnP hardware/instance ID parsing, subsystem classification,
 //! manual model overrides, vendor driver matching, and dynamic NPP-Radio v1 plugin profiles.
 
@@ -35,12 +35,21 @@ const AX211_BZ_SUBSYS_IDS: [&str; 4] = [
     r"PCI\VEN_8086&DEV_A840&SUBSYS_00988086",
     r"PCI\VEN_8086&DEV_A840&SUBSYS_009C8086",
 ];
+/// 8086:7740 on these subsystems is the Wi-Fi 7 BE201 (FM radio) on Arrow Lake
+/// (Intel's netwtw6e.inf, #347), not the AX203 (HR) or AX211 (GF) of the same ID.
+const BE201_ARL_SUBSYS_IDS: [&str; 4] = [
+    r"PCI\VEN_8086&DEV_7740&SUBSYS_00E08086",
+    r"PCI\VEN_8086&DEV_7740&SUBSYS_00E48086",
+    r"PCI\VEN_8086&DEV_7740&SUBSYS_00E88086",
+    r"PCI\VEN_8086&DEV_7740&SUBSYS_00EC8086",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ChipKind {
     Iwx,
     Rtl8852,
     Rtl8852Usb,
+    Rtl8821Usb,
     Rtw89,
     Mt7902,
     Mt7925,
@@ -50,11 +59,12 @@ pub enum ChipKind {
 }
 
 impl ChipKind {
-    /// All 8 built-in chip kinds (excluding external `Plugin`).
+    /// All 9 built-in chip kinds (excluding external `Plugin`).
     pub const BUILTINS: &'static [ChipKind] = &[
         ChipKind::Iwx,
         ChipKind::Rtl8852,
         ChipKind::Rtl8852Usb,
+        ChipKind::Rtl8821Usb,
         ChipKind::Rtw89,
         ChipKind::Mt7902,
         ChipKind::Mt7925,
@@ -81,11 +91,13 @@ impl AdapterCapabilities {
         station_on_24ghz: true,
     };
     /// Intel BE200 (Bz/Gl, Wi-Fi 7, FM radio): concurrent Wi-Fi via late_listener
-    /// (matching BE201) + fast-send window (`--tx-window 64`); no A-MPDU TX.
+    /// (matching BE201) + fast-send window (`--tx-window 64`). It takes
+    /// `--aggregate` on the same MLD listener path as the BE211 (experimental);
+    /// without it the AirDrop send ran at about 4 MB/s.
     pub const BE200: Self = Self {
         supports_concurrent_wifi: true,
         supports_fast_send: true,
-        supports_aggregate: false,
+        supports_aggregate: true,
         min_bar_bytes: 0x2000,
         station_on_24ghz: true,
     };
@@ -119,6 +131,15 @@ impl AdapterCapabilities {
     };
     /// RTL8832CU (USB): monitor and inject only, and WinUSB maps no register BAR.
     pub const RTL8852_USB: Self = Self {
+        supports_concurrent_wifi: false,
+        supports_fast_send: false,
+        supports_aggregate: false,
+        min_bar_bytes: 0,
+        station_on_24ghz: true,
+    };
+    /// RTL8821CU (USB, Jaguar2 C8821C): the same devourer radio over WinUSB, monitor/inject only,
+    /// 1T1R, no HE80, and WinUSB maps no register BAR.
+    pub const RTL8821_USB: Self = Self {
         supports_concurrent_wifi: false,
         supports_fast_send: false,
         supports_aggregate: false,
@@ -298,6 +319,18 @@ pub fn parse_pnp_id(instance_id: &str) -> Option<(RadioBus, String, String)> {
     None
 }
 
+/// 0BDA:C820 is composite: &MI_02 is its WLAN function; MI_00 is Bluetooth
+/// and any other interface must not be classified as the Wi-Fi card.
+fn is_rtl8821_non_wlan_function(instance_id: &str) -> bool {
+    const PREFIX: &str = "USB\\VID_0BDA&PID_C820&MI_";
+    let upper = instance_id.to_ascii_uppercase();
+    let Some(rest) = upper.strip_prefix(PREFIX) else {
+        return false;
+    };
+    let function_id = rest.split(|c| c == '&' || c == '\\').next().unwrap_or("");
+    function_id.len() == 2 && function_id != "02"
+}
+
 fn matches_prefix_id(instance_id: &str, prefix: &str) -> bool {
     let bytes = instance_id.as_bytes();
     let pbytes = prefix.as_bytes();
@@ -369,6 +402,21 @@ pub fn ax211_bz_profile() -> AdapterProfile {
     intel("A840", "AX211 (Bz, experimental)")
 }
 
+/// BE201 (FM radio) on Arrow Lake-H CNVi `8086:7740`, subsystems `00E[048C]8086` (#347):
+/// the same firmware, capabilities and launch as the `8086:A840` BE201, by PCI ID.
+pub fn be201_arl_profile() -> AdapterProfile {
+    pcie(
+        "8086",
+        "7740",
+        "Intel",
+        "BE201 (experimental)",
+        ChipKind::Iwx,
+        AdapterCapabilities::BE201,
+        INTEL_PROVIDERS,
+        None,
+    )
+}
+
 /// AX211 (GF radio) on `8086:E440&SUBSYS_00948086`: the other radio of the Panther
 /// Lake card, whose usual carrier is the BE211 (WH) in `builtin_profiles()`.
 pub fn ax211_sc_profile() -> AdapterProfile {
@@ -389,6 +437,14 @@ pub fn is_be211(profile: &AdapterProfile) -> bool {
     profile.vendor_id == "8086" && profile.device_id == "E440" && *profile != ax211_sc_profile()
 }
 
+/// Whether `profile` is the BE200: the discrete `8086:272B`, or the BE200 model
+/// chosen by hand in settings for another Intel device ID.
+pub fn is_be200(profile: &AdapterProfile) -> bool {
+    profile.vendor_id == "8086"
+        && (profile.device_id.eq_ignore_ascii_case("272B")
+            || profile.radio_family.as_deref() == Some("be200"))
+}
+
 /// Whether `profile` is one of the AX201 SoF/HR2 variants (`7AF0` or `7A70` `SUBSYS_00748086`).
 pub fn is_ax201_sof_hr(profile: &AdapterProfile) -> bool {
     *profile == ax201_sof_hr_profile() || *profile == ax201_sof_hr_7a70_profile()
@@ -399,7 +455,7 @@ pub fn is_ax201_sof_hr_7a70(profile: &AdapterProfile) -> bool {
     *profile == ax201_sof_hr_7a70_profile()
 }
 
-/// All 37 built-in active hardware profiles matching `CardCatalog.AllProfiles` in C# (v2.9.8).
+/// All 40 built-in active hardware profiles matching `CardCatalog.AllProfiles` in C# (v2.9.8).
 pub fn builtin_profiles() -> Vec<AdapterProfile> {
     vec![
         // Intel Qu/QuZ CNVi: AX201, 9560 class (7)
@@ -453,7 +509,7 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             INTEL_PROVIDERS,
             Some("be200"),
         ),
-        // Realtek RTL8852CE / RTL8822CE / RTL8852BE (4)
+        // Realtek RTL8852CE / RTL8822CE / RTL8852BE / RTL8852AE (5)
         pcie(
             "10EC",
             "C852",
@@ -496,12 +552,34 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             REALTEK_PROVIDERS,
             None,
         ),
-        // Realtek RTL8922AE (1)
+        // RTL8852AE (10EC:8852): the 8852A die rides the 8852B path of the RTL
+        // radio, on demand only like the rest of the family.
+        pcie(
+            "10EC",
+            "8852",
+            "Realtek",
+            "RTL8852AE",
+            ChipKind::Rtl8852,
+            AdapterCapabilities::RTL8852,
+            REALTEK_PROVIDERS,
+            None,
+        ),
+        // Realtek RTL8922AE / RTL8922AE-VS (2)
         pcie(
             "10EC",
             "8922",
             "Realtek",
             "RTL8922AE",
+            ChipKind::Rtw89,
+            AdapterCapabilities::RTW89,
+            REALTEK_PROVIDERS,
+            None,
+        ),
+        pcie(
+            "10EC",
+            "892B",
+            "Realtek",
+            "RTL8922AE-VS",
             ChipKind::Rtw89,
             AdapterCapabilities::RTW89,
             REALTEK_PROVIDERS,
@@ -590,12 +668,22 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             None,
         ),
         pcie(
+            "0B48",
+            "7922",
+            "MediaTek",
+            "MT7922",
+            ChipKind::Mt792x,
+            AdapterCapabilities::MTK_CONCURRENT,
+            MTK_RADIO_PROVIDERS,
+            None,
+        ),
+        pcie(
             "14C3",
             "7920",
             "MediaTek",
             "MT7920",
             ChipKind::Mt792x,
-            AdapterCapabilities::MTK_ONDEMAND,
+            AdapterCapabilities::MTK_CONCURRENT,
             MTK_RADIO_PROVIDERS,
             None,
         ),
@@ -634,6 +722,25 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             proxy_service: USB_PROXY_SERVICE.to_string(),
             proxy_provider: PROXY_PROVIDER.to_string(),
             vendor_provider_patterns: to_string_vec(TPLINK_USB_PROVIDERS),
+            plugin_id: None,
+            plugin_launch: None,
+        },
+        // Realtek RTL8821CU (USB 0BDA:C820, MI_02 WLAN function): Jaguar2 C8821C, 1T1R 11ac,
+        // WinUSB, on-demand only, 40 MHz on 5 GHz (HT MCS7/40) / 20 MHz on 2.4 GHz, no register BAR (1)
+        AdapterProfile {
+            vendor_id: "0BDA".to_string(),
+            device_id: "C820".to_string(),
+            vendor_name: "Realtek".to_string(),
+            family_name: "RTL8821CU (USB, experimental)".to_string(),
+            chip: ChipKind::Rtl8821Usb,
+            capabilities: AdapterCapabilities::RTL8821_USB,
+            bus: RadioBus::Usb,
+            active: true,
+            radio_family: None,
+            proxy_inf_name: USB_PROXY_INF.to_string(),
+            proxy_service: USB_PROXY_SERVICE.to_string(),
+            proxy_provider: PROXY_PROVIDER.to_string(),
+            vendor_provider_patterns: to_string_vec(REALTEK_PROVIDERS),
             plugin_id: None,
             plugin_launch: None,
         },
@@ -712,6 +819,9 @@ pub fn classify_instance_id_with_plugins(
     plugin_profiles: &[AdapterProfile],
 ) -> Option<AdapterProfile> {
     if let Some((bus, vendor, device)) = parse_pnp_id(instance_id) {
+        if is_rtl8821_non_wlan_function(instance_id) {
+            return None;
+        }
         if matches_prefix_id(instance_id, AX201_SOF_HR_ID) {
             return Some(ax201_sof_hr_profile());
         }
@@ -723,6 +833,15 @@ pub fn classify_instance_id_with_plugins(
             .any(|prefix| matches_prefix_id(instance_id, prefix))
         {
             return Some(ax211_bz_profile());
+        }
+        if bus == RadioBus::Pci && vendor == "8086" && device == "7740"
+            && BE201_ARL_SUBSYS_IDS
+                .iter()
+                .any(|prefix| matches_prefix_id(instance_id, prefix))
+        {
+            // Arrow Lake-H CNVi: the FM subsystem IDs are the Wi-Fi 7 BE201 (#347);
+            // everything else on 7740 stays the built-in AX203 (HR).
+            return Some(be201_arl_profile());
         }
         if bus == RadioBus::Pci && vendor == "8086" && device == "E440"
             && matches_prefix_id(instance_id, E440_GF_SUBSYS_ID)
@@ -913,6 +1032,16 @@ pub fn manual_models() -> Vec<ManualModel> {
             bus: RadioBus::Usb,
             vendor_name: "TP-Link",
         },
+        ManualModel {
+            key: "rtl8821cu",
+            name: "Realtek RTL8821CU (USB, experimental)",
+            vendor_id: "0BDA",
+            chip: ChipKind::Rtl8821Usb,
+            capabilities: AdapterCapabilities::RTL8821_USB,
+            vendor_provider_patterns: REALTEK_PROVIDERS,
+            bus: RadioBus::Usb,
+            vendor_name: "Realtek",
+        },
     ]
 }
 
@@ -930,7 +1059,7 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
     if m.key == "mt7927" && !matches!(d.as_str(), "7927" | "6639" | "0738") {
         return None;
     }
-    if m.chip == ChipKind::Rtw89 && d != "8922" {
+    if m.chip == ChipKind::Rtw89 && !matches!(d.as_str(), "8922" | "892B") {
         return None;
     }
     // An MT7925 or MT7927 picked as its MT7902 sibling still runs its own path (--mt7925 / --mt7927).
@@ -943,7 +1072,7 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
     };
     let caps = if chip == ChipKind::Mt7927 {
         AdapterCapabilities::MT7927
-    } else if chip == ChipKind::Mt792x && matches!(d.as_str(), "7920" | "7961" | "0608") {
+    } else if chip == ChipKind::Mt792x && matches!(d.as_str(), "7961" | "0608") {
         AdapterCapabilities::MTK_ONDEMAND
     } else {
         m.capabilities
@@ -1004,9 +1133,9 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalog_has_37_active_unique_valid_profiles() {
+    fn catalog_has_41_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 37);
+        assert_eq!(profiles.len(), 41);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();
@@ -1151,6 +1280,30 @@ mod tests {
     }
 
     #[test]
+    fn identifies_rtl8852ae_on_demand_like_its_family() {
+        let ae = match_active(r"PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00\4&1")
+            .expect("10EC:8852 must match");
+        assert_eq!(ae.hardware_id(), r"PCI\VEN_10EC&DEV_8852");
+        assert_eq!(ae.bus, RadioBus::Pci);
+        assert_eq!(ae.family_name, "RTL8852AE");
+        assert_eq!(ae.chip, ChipKind::Rtl8852);
+        assert_eq!(ae.capabilities, AdapterCapabilities::RTL8852);
+        assert!(!ae.capabilities.supports_concurrent_wifi);
+        assert_eq!(
+            effective_mode(NetMode::Concurrent, &ae.capabilities),
+            NetMode::OnDemand
+        );
+        assert!(is_vendor_provider_match(&ae, "Realtek Semiconductor Corp."));
+
+        // Accepted in every form; neighbours and truncated ids are not this card.
+        assert_eq!(match_active(r"PCI\VEN_10EC&DEV_8852"), Some(ae.clone()));
+        assert_eq!(match_active(r"pci\ven_10ec&dev_8852\4&1"), Some(ae.clone()));
+        assert!(match_active(r"PCI\VEN_10EC&DEV_885").is_none());
+        assert!(match_active(r"PCI\VEN_10EC&DEV_88521").is_none());
+        assert!(match_active(r"USB\VID_10EC&PID_8852").is_none());
+    }
+
+    #[test]
     fn separates_a840_ax211_from_be201() {
         for sub in ["0090", "0094", "0098", "009C", "009c"] {
             let id = format!(r"PCI\VEN_8086&DEV_A840&SUBSYS_{sub}8086&REV_10\3&11583659&1&A3");
@@ -1177,13 +1330,49 @@ mod tests {
     }
 
     #[test]
-    fn be200_v298_supports_concurrent_and_fast_send_without_aggregate() {
+    fn separates_7740_be201_from_ax203_and_ax211() {
+        for sub in ["00E0", "00E4", "00E8", "00EC", "00e4"] {
+            let id = format!(r"PCI\VEN_8086&DEV_7740&SUBSYS_{sub}8086&REV_00\3&11583659&0&A3");
+            let matched = match_active(&id).unwrap();
+            assert_eq!(matched, be201_arl_profile(), "8086:7740 subsys {sub} must be BE201");
+            assert_eq!(matched.family_name, "BE201 (experimental)");
+            assert_eq!(matched.capabilities, AdapterCapabilities::BE201);
+            assert_eq!(matched.device_id, "7740");
+            assert!(matched.radio_family.is_none());
+            assert_eq!(effective_mode(NetMode::Concurrent, &matched.capabilities), NetMode::Concurrent);
+        }
+        // Other 7740 modules (HR, GF, bare, another vendor's subsystem, 5-digit)
+        // keep the built-in AX203 profile and its default capabilities.
+        for id in [
+            r"PCI\VEN_8086&DEV_7740&SUBSYS_00948086&REV_00\3&1",
+            r"PCI\VEN_8086&DEV_7740&SUBSYS_00748086&REV_00\3&1",
+            r"PCI\VEN_8086&DEV_7740",
+            r"PCI\VEN_8086&DEV_7740&SUBSYS_00E48087",
+            r"PCI\VEN_8086&DEV_77400&SUBSYS_00E48086",
+        ] {
+            match match_active(id) {
+                Some(p) => {
+                    assert_ne!(p, be201_arl_profile(), "{id} must not be BE201");
+                    assert_eq!(p.capabilities, AdapterCapabilities::INTEL_DEFAULT, "{id}");
+                }
+                // 5-digit device IDs are not parsed at all.
+                None => assert!(id.contains("DEV_77400"), "{id} must match"),
+            }
+        }
+        let other = match_active(r"PCI\VEN_8086&DEV_7740&SUBSYS_01108086").unwrap();
+        assert_ne!(other, be201_arl_profile());
+        assert_eq!(other.capabilities, AdapterCapabilities::INTEL_DEFAULT);
+    }
+
+    #[test]
+    fn be200_supports_concurrent_fast_send_and_aggregate() {
         let be = match_active(r"PCI\VEN_8086&DEV_272B&SUBSYS_00F48086&REV_1A\4&1").unwrap();
         assert_eq!(be.chip, ChipKind::Iwx);
         assert_eq!(be.radio_family.as_deref(), Some("be200"));
+        assert!(is_be200(&be));
         assert!(be.capabilities.supports_concurrent_wifi);
         assert!(be.capabilities.supports_fast_send);
-        assert!(!be.capabilities.supports_aggregate);
+        assert!(be.capabilities.supports_aggregate);
         assert_eq!(be.capabilities.min_bar_bytes, 0x2000);
         assert!(be.capabilities.station_on_24ghz);
         assert_eq!(effective_mode(NetMode::Concurrent, &be.capabilities), NetMode::Concurrent);
@@ -1215,9 +1404,34 @@ mod tests {
     }
 
     #[test]
+    fn rtl8821cu_usb_profile_and_bus_boundary() {
+        let id = r"USB\VID_0BDA&PID_C820&MI_02\7&1D92DF5B&0&0002";
+        let usb = match_active(id).unwrap();
+        // The composite device ID (no MI_##) matches the same profile.
+        assert!(match_active(r"USB\VID_0BDA&PID_C820\123456").as_ref().map(|p| p.device_id.as_str()) == Some("C820"));
+        assert!(match_active(r"USB\VID_0BDA&PID_C820&MI_00\7&1D92DF5B&0&0001").is_none());
+        assert!(classify_instance_id(r"USB\VID_0BDA&PID_C820&MI_00").is_none());
+        assert_eq!(usb.bus, RadioBus::Usb);
+        assert_eq!(usb.hardware_id(), r"USB\VID_0BDA&PID_C820");
+        assert_eq!(usb.vendor_name, "Realtek");
+        assert_eq!(usb.family_name, "RTL8821CU (USB, experimental)");
+        assert_eq!(usb.chip, ChipKind::Rtl8821Usb);
+        assert_eq!(usb.capabilities, AdapterCapabilities::RTL8821_USB);
+        assert_eq!(usb.capabilities.min_bar_bytes, 0);
+        assert_eq!(usb.proxy_inf_name, "nekodrop_winusb.inf");
+        assert_eq!(usb.proxy_service, "WinUSB");
+        assert_eq!(usb.proxy_provider, "winairdrop project");
+        assert_eq!(effective_mode(NetMode::Concurrent, &usb.capabilities), NetMode::OnDemand);
+        assert!(is_vendor_provider_match(&usb, "Realtek Semiconductor Corp."));
+        assert!(!is_vendor_provider_match(&usb, "winairdrop project"));
+        assert!(match_active(r"PCI\VEN_0BDA&DEV_C820").is_none());
+        assert!(match_active(r"USB\VID_0BDA&PID_C821").is_none());
+    }
+
+    #[test]
     fn manual_models_and_rules_match_csharp() {
         let models = manual_models();
-        assert_eq!(models.len(), 13);
+        assert_eq!(models.len(), 14);
         let keys: HashSet<_> = models.iter().map(|m| m.key).collect();
         assert_eq!(keys.len(), models.len(), "duplicate manual model keys");
 
@@ -1248,7 +1462,7 @@ mod tests {
         assert!(manual_profile(r"PCI\VEN_14C3&DEV_7925", "mt7927").is_none());
 
         let m7920 = manual_profile(r"PCI\VEN_14C3&DEV_7920", "mt7922").unwrap();
-        assert_eq!(m7920.capabilities, AdapterCapabilities::MTK_ONDEMAND);
+        assert_eq!(m7920.capabilities, AdapterCapabilities::MTK_CONCURRENT);
 
         // MT7921 on-demand downgrade when chosen via mt7922 model
         let m7961 = manual_profile(r"PCI\VEN_14C3&DEV_7961", "mt7922").unwrap();
@@ -1272,6 +1486,17 @@ mod tests {
         assert_eq!(musb.radio_family, None);
         assert!(manual_profile(r"USB\VID_2357&PID_9999", "rtl8832cu").is_some());
         assert!(manual_profile(r"USB\VID_0BDA&PID_8812", "rtl8832cu").is_none());
+        // RTL8821CU USB manual model
+        let m8821 = manual_profile(r"USB\VID_0BDA&PID_C820&MI_02", "rtl8821cu").unwrap();
+        assert_eq!(m8821.bus, RadioBus::Usb);
+        assert_eq!(m8821.chip, ChipKind::Rtl8821Usb);
+        assert_eq!(m8821.vendor_name, "Realtek");
+        assert_eq!(m8821.proxy_inf_name, "nekodrop_winusb.inf");
+        assert_eq!(m8821.proxy_service, "WinUSB");
+        assert_eq!(m8821.capabilities, AdapterCapabilities::RTL8821_USB);
+        assert_eq!(m8821.radio_family, None);
+        assert!(manual_profile(r"USB\VID_2357&PID_0150", "rtl8821cu").is_none());
+        assert!(manual_profile(r"PCI\VEN_0BDA&DEV_C820", "rtl8821cu").is_none());
         assert!(manual_profile(r"PCI\VEN_2357&DEV_0150", "rtl8832cu").is_none());
         assert!(manual_profile(r"USB\VID_2357&PID_0150", "rtl8852ce").is_none());
         assert!(manual_profile(r"PCI\VEN_10EC&DEV_C852", "qu").is_none());

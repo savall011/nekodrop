@@ -4,6 +4,8 @@
 
 <h1 align="center">nekodrop</h1>
 
+<p align="center"><a href="../wiki/MCP-en.md">MCP · v3.4.1 Preview</a></p>
+
 <p align="center">
   <b>ノートPCの内蔵 Wi-Fi カードを使って Windows でネイティブ AirDrop を送受信（Wi-Fi 接続も維持）—<br>さらに OPPO Share、Xiaomi Share、Google Quick Share、Huawei Share、LocalSend、ルールベースのクロスエコシステム中継にも対応。</b><br>
   外付け USB アダプタ不要、セキュアブート無効化不要、Linux VM 不要、Mac 不要。
@@ -30,8 +32,20 @@
 <p align="center">
   <a href="https://trendshift.io/repositories/374013?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-374013" target="_blank" rel="noopener noreferrer">
     <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/374013/weekly?language=C%23&amp;theme=dark"/>
+      <img src="https://trendshift.io/api/badge/trendshift/repositories/374013/weekly?language=C%23" alt="zheznanohana%2Fnekodrop | Trendshift Weekly" width="250" height="55"/>
+    </picture>
+  </a>
+  <a href="https://trendshift.io/repositories/374013?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-374013" target="_blank" rel="noopener noreferrer">
+    <picture>
       <source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23&amp;theme=dark"/>
       <img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%23" alt="zheznanohana%2Fnekodrop | Trendshift" width="250" height="55"/>
+    </picture>
+  </a>
+  <a href="https://upstar.dev/r/zheznanohana/nekodrop" target="_blank" rel="noopener noreferrer">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://upstar.dev/badge/zheznanohana/nekodrop/day/windows-dark.svg"/>
+      <img alt="Upstar: #1 Riser Of The Day in Windows, November 30, 2026" src="https://upstar.dev/badge/zheznanohana/nekodrop/day/windows.svg" width="250" height="55"/>
     </picture>
   </a>
 </p>
@@ -57,35 +71,59 @@
 | **LocalSend**（v2、実験的） | Android · iOS · macOS · Windows · Linux | 相手に LocalSend が必要 | 相互 TLS クライアント証明書対応の汎用 LAN フォールバック。AirDrop と同じレーダー・送信 UI を共有（オプトイン） |
 | **ルールベース・クロスエコシステム中継**（フロー図付き） | AirDrop ⇄ OPPO Share ⇄ LocalSend の任意組み合わせ | — | Windows PC をローカルのゼロ設定ブリッジに：デバイスごとに片方向/双方向ルールを設定し、一致する送信元のみ自動受信してシームレス中継（Quick Share と Huawei Share は現時点で中継対象外） |
 
+## 新世代 Rust + GPUI ネイティブフロントエンド（v3.4.0 安定版）
+
+`v3.3.0` より、nekodrop は**従来の C# WPF クライアントと .NET ランタイムを廃止**し、デスクトップフロントエンドを **Rust + GPUI** で一から書き直しました：
+
+- **純ネイティブ GPU 描画・.NET 不要・WebView2 不要**：ブラウザエンジンや .NET ランタイムを抱えず、UI・コアプロトコル・システムサービスまで一貫して Rust 化。起動が速く常駐メモリも軽量です。
+- **インストーラを 75% 軽量化（約 78 MB → 19 MB）**：主要プロトコルエンジンとサービスを単一の `nekodrop-engine.exe` に統合。全カード分のファームウェアを同梱せず、初回インストール時にお使いのカード分だけを SHA-256 検証付きで取得します。
+- **Windows Fluent 質感と統合サイドバー UI**：**Mica / Mica Alt / Acrylic** をネイティブサポート（システムの透明度・ハイコントラスト設定に追従）。システム連動 / ダーク / ライト切替、角丸のリアルタイム調整、テーマパックに対応し、ホームと設定を 1 つの伸縮サイドバーウィンドウに統合。レーダー / リスト / グリッドに加え「Finder 風」AirDrop ビューも備えます。
+- **リッチな Windows 通知**：写真プレビュー、動画サムネイル、Bilibili（`b23.tv` 含む）・YouTube リンクのタイトル＆サムネイル取得に対応し、通知から直接承諾・拒否・開く・コピーが行えます。
+
+> 現在の安定版は **v3.4.0** です。上書きインストールで設定・アカウント・履歴・プラグインを引き継げます。旧 WPF 版は [v3.2.0](https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.0) からダウンロードできます。
+
 ## 主な特徴
 
-- **最大 74.6 MB/s の高速ダイレクト転送：** v3 のネイティブ Rust AirDrop エンジンは同じ 846 MB のファイルで 74.6 MB/s（旧エンジン比 約 30% 高速）。Intel AX201 では双方向 53 MB/s、 846 MB を約 16 秒・ドロップ 0 で転送。連続送信も安定し、ロック解除中の iPhone の Wi-Fi を切断する BLE 干渉もなし（[ベンチマーク](#速度)）。
-- **AirDrop 利用中も Wi-Fi オンライン維持：** Intel および MediaTek（MT7902 / MT7925 / MT7922）で**同時接続（Concurrent）モード**に対応し、1枚のカードで Wi-Fi と AirDrop を両立。標準で元の Windows MAC アドレスを維持（DHCP 固定 IP や MAC フィルタも継続動作）し、WPA/TKIP 混在など非対応暗号化のルータでは理由を表示して安全に Windows Wi-Fi へ復帰。
-- **純ユーザーモード・カーネルドライバ不要：** UMDF レジスタプロキシドライバと 5 つのユーザーモード無線バックエンド（Intel / MediaTek / Realtek）で構成。**セキュアブート無効化・テスト署名モード不要**、万一の際もワンクリックで標準 Windows Wi-Fi へ復帰可能。
-- **Windows ネイティブな操作感：** AirDrop 風レーダー UI、Windows 11 第一階層エクスプローラ右クリック（**nekodrop で送信**）、画面端のドロップウィンドウ（ファイル・URL・Web 画像を 1 台または複数台へ送信）、Ctrl+V 貼り付け送信（ファイル/スクショ/テキスト）、既定の送信先、Windows 共有シート連携、トースト通知プレビュー＆ワンクリックコピー、非対応ファイル/フォルダの分かりやすい案内カード（[対応ファイル形式](../FILE-TYPES.md)）、送信待ちリストの一括クリア。
-- **実験的高スループットスイッチ（既定オフ）：** Intel 同時接続モードで **Wi-Fi 6 (HE)** 接続と **データプレーン高速化**（64 スロット STA RX Block Ack 並べ替え + デュアル非同期 TAP ライタ、マルチ接続下り実測 156–200 Mbps）を選択可能。
-- **入れておけば手間いらず：** 単一インストーラ、自動アップデータ内蔵（Stable / Preview 切替、GitHub ミラー・SHA-256 検証対応）、サービス異常自動復旧、高リスク実験機能はすべて既定オフ。
+- **最大 74.6 MB/s の高速ダイレクト転送**：v3 ネイティブ Rust AirDrop エンジンで 846 MB ファイルを **74.6 MB/s** 実測（旧エンジン比 約 30% 高速）。Intel AX201 双方向 53 MB/s（ドロップ 0）、MediaTek MT7922 **約 48 MB/s**、Intel BE200（Wi-Fi 7）異チャネル同時受信 25.8 MB/s・A-MPDU 送信 **約 32 MB/s**（[ベンチマーク](#速度)）。
+- **Wi-Fi 同時接続＆純ユーザーモード**：Intel と MediaTek（MT7902 / MT7925 / MT7922 / MT7920）で**同時接続モード**に対応し、元の MAC アドレスを維持したまま Wi-Fi と AirDrop を両立。UMDF レジスタプロキシと 5 つの C / C++ 無線バックエンドにより、**セキュアブート無効化やテスト署名モード不要**でワンクリック復旧が可能です。
+- **OS 標準のように自然な操作感**：Windows 11 エクスプローラ第一階層右クリック（**nekodrop で送信**）、画面端ドロップウィンドウ（ファイル・URL・Web 画像を 1 台または複数台へ送信）、`Ctrl+V` 貼り付け送信（ファイル / スクショ / テキスト）、Windows 共有シート連携、ファイル種別ごとの自動フォルダ仕分け。
+- **モジュラープラグイン商店 + AppContainer サンドボックス**：AirDrop 以外のプロトコルはオンデマンドで有効化可能。[公式プラグインストア](https://github.com/zheznanohana/nekodrop-store)（ECDSA P-256 署名検証）と `ui-bar` / `ui-menu` 拡張に対応し、サードパーティ製モジュールは Windows **AppContainer サンドボックス**内で隔離実行されます。**9 言語 UI** を即時切替可能。
+- **高度な実験機能と自動保守**：Intel 同時接続時の **Wi-Fi 6 (HE)** と **データプレーン高速化**（下り 156–200 Mbps 実測）、Stable / Preview 切替対応の自動アップデータ（GitHub ミラー・SHA-256 検証）、サービス自動復旧を搭載し、実験機能はすべて既定オフです。
 
 ## 現在のアーキテクチャ
 
-[![nekodrop · 現在のアーキテクチャ · C# / Rust / C++](../architecture.svg)](../ARCHITECTURE.md)
+`v3.3+` では**「Rust + GPUI クライアント → 統合 Rust エンジン＆サービス → C / C++ ユーザーモード無線」**の一貫構成へ刷新されました：
+
+| レイヤー | コンポーネント | 役割 |
+|---|---|---|
+| **デスクトップ UI** | `nekodrop.exe`（Rust + GPUI） | GPU 描画 UI、Fluent マテリアル、レーダー / リスト / グリッド / Finder ビュー、トレイ＆リッチ通知 |
+| **統合エンジン＆サービス** | `nekodrop-engine.exe`（Rust） | 単一バイナリで AirDrop / OPPO・Xiaomi Share / Quick Share / LocalSend と `NekoDropService` をオンデマンド実行 |
+| **独立隔離プロセス** | `nekodrop-huaweishare.exe` · `nekodrop-plugin-host.exe` | Huawei Share は GPL-3.0 のため分離ビルド；サードパーティプラグインは Windows AppContainer 内で実行 |
+| **ユーザーモード無線層** | 5 つの C / C++ バックエンド + UMDF / WinUSB | Intel / MediaTek / Realtek（Wi-Fi 7・USB 含む）対応；初回インストール時にカード別ファームウェアを取得 |
+
+<sub>注：`app/` の C# WPF クライアントは `v3.2.x` 以前向けの参考用として残されており、新しいインストーラには含まれません。</sub>
+
+[![nekodrop · 現在のアーキテクチャ · Rust / C++](../architecture.svg)](../ARCHITECTURE.md)
 
 [アーキテクチャ概要](../ARCHITECTURE.md) · [仕組み](../HOW-IT-WORKS.md)
 
 ## 速度
 
-**v3 ネイティブ AirDrop エンジン**（`v3.0.0+`）：同じ 846 MB のファイル・同じ iPhone で、旧エンジン 57.3 MB/s に対し v3 は **74.6 MB/s**、約 30% 高速（別の回では 68.8 MB/s）。
+**v3 ネイティブ Rust AirDrop エンジン**（`v3.0.0+`）：同じ 846 MB ファイル・同じ iPhone で旧エンジン 57.3 MB/s に対し **74.6 MB/s**（約 30% 高速、別計測 68.8 MB/s）。
 
-Intel AX201、Windows 11、`v2.2.9+`、高スループットモード（HE80 + MTU 1500）での実測値：
-
-| 方向 | 速度 | テスト条件 |
+| カード / シナリオ | 実測速度 | 備考 |
 |---|---|---|
-| PC → iPhone | **53.00 MB/s**（50.55 MiB/s） | 846 MB を 15.97 秒、Block Ack 99.85%、ドロップ 0 |
-| iPhone → PC | 正味 **53.28 MB/s**（50.81 MiB/s）· エンドツーエンド 49.66 MB/s | 846 MB を正味 15.84 秒 / 全体 17.00 秒、ドロップ 0 |
+| **Intel AX201**（HE80 + MTU 1500） | 送信 **53.00 MB/s** · 受信 **53.28 MB/s** | 846 MB 約 16 秒、Block Ack 99.85%、ドロップ 0 |
+| **Intel AX211**（A-MPDU 修正後） | 送信 **20–58 MB/s** | コミュニティ実測（修正前 0.3–4 MB/s、[#133](../../../../pull/133)） |
+| **MediaTek MT7922 / RZ616** | **約 48 MB/s** | INFRA_AP HE80 + 256-token TX_FREE + A-MSDU（[#387](../../../../pull/387)） |
+| **Realtek RTL8852BE**（オンデマンド） | 双方向 **32–40 MB/s** | 単機実測（[#350](../../../../pull/350)） |
+| **Intel BE200**（Wi-Fi 7） | 送信 **約 32 MB/s** · 異 ch 同時受信 **25.8 MB/s** | 同時接続中も Wi-Fi 切断なし（[#439](../../../../pull/439), [#528](../../../../pull/528)） |
+| **Realtek RTL8922AE**（Wi-Fi 7、オンデマンド） | **22–33 MB/s** | Block Ack 有効（[#256](../../../../pull/256)） |
+| **Intel BE211**（Wi-Fi 7、Panther Lake） | 送信ピーク **24.6 MB/s** · 受信 **23.8 MB/s** | 持続送信 18 MB/s 以上（[#477](../../../../pull/477)） |
+| **Realtek RTL8852CE** / **MT7902** | **約 24.5 MB/s** / **約 15 MB/s** | RTL8852CE オンデマンド；MT7902 双方向 A-MPDU 受信 |
+| **Intel 同時接続 Wi-Fi 下り** | **156–200 Mbps** | データプレーン高速化有効（64 スロット RX BA + デュアル非同期 TAP） |
 
-Intel AX211（`v2.4.1+`、AX210 ファミリ A-MPDU 修正後）：PC → iPhone コミュニティ実測 **約 20–58 MB/s**（修正前 0.3–4 MB/s、[#133](../../../../pull/133) 参照）。
-
-その他の検証値：Realtek RTL8852CE 約 **24.5 MB/s**（オンデマンド）；MediaTek MT7902 双方向 A-MPDU 受信約 **15 MB/s**；Intel 同時接続モード（データプレーン高速化有効）マルチ接続 Wi-Fi 下り実測 **156–200 Mbps**。計測方法は [docs/TESTING.md](../TESTING.md)。
+計測方法は [docs/TESTING.md](../TESTING.md)。
 
 ## 対応 Wi-Fi カード
 
@@ -107,7 +145,7 @@ Intel AX211（`v2.4.1+`、AX210 ファミリ A-MPDU 修正後）：PC → iPhone
 | **Intel** | `iwxradio` | 希少な AX201 SoF/HR2 バリアント（[詳細](../AX201-SOF.md)、`7AF0` + `SUBSYS_00748086`） | 同時 Wi-Fi / オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>ch 149 では自動で 20 MHz</sub> |
 | **Intel** | `iwxradio` | AX211（Meteor Lake CNVi、`8086:7E40`、Ma） | 同時 Wi-Fi / オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>単機検証、ch 149 以外で低速</sub> |
 | **Intel** | `iwxradio` | BE201（Wi-Fi 7、CNVi、`8086:A840`） | 同時（実験的）/ オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>同時受信で停滞、再接続時 FW 再起動</sub> |
-| **Intel** | `iwxradio` | BE200（Wi-Fi 7、MLD、`8086:272B`） | 同時接続（実験的）/ オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>異チャネル同時接続で受信ピーク 25.8 MB/s・Wi-Fi 維持、送信 約 2.5 MB/s</sub> |
+| **Intel** | `iwxradio` | BE200（Wi-Fi 7、MLD、`8086:272B`） | 同時接続（実験的）/ オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>異チャネル同時接続で受信ピーク 25.8 MB/s・Wi-Fi 維持、A-MPDU 送信 約 32 MB/s</sub> |
 | **Intel** | `iwxradio` | AX211（Panther Lake、Sc CNVi、`8086:E440` サブシステム `0094`、GF 無線） | 同時接続 / オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>1 台で双方向確認済み、速度記録なし</sub> |
 | **Intel** | `iwxradio` | BE211（Wi-Fi 7、Panther Lake、Sc CNVi、`8086:E440`、WH 無線） | 同時接続（実験的）/ オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>送信ピーク 24.6 MB/s・持続 18 MB/s 以上、受信 23.8 MB/s</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | 5 GHz 同時 Wi-Fi / オンデマンド | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
@@ -153,7 +191,7 @@ Intel AX211（`v2.4.1+`、AX210 ファミリ A-MPDU 修正後）：PC → iPhone
 > **免責事項：** nekodrop のインストールおよび使用では Wi-Fi カードのドライバやシステムネットワークコンポーネントを置き換え・制御するため、Wi-Fi の不具合、ドライバ競合、その他のシステムトラブルが生じる可能性があります。**インストールやアップグレードの前に、Windows のシステム復元ポイントを作成することを強く推奨します**（スタートメニューで「復元ポイントの作成」を検索 → システムドライブの保護を有効化 →「作成」をクリック）あわせて重要データのバックアップも行ってください。本ソフトウェアは「現状のまま」無保証で提供され、利用に伴うリスクおよび損害は利用者自身の責任となります。
 
 1. 動作要件：**Windows 10 2004+ / Windows 11 x64**、対応 Wi-Fi カード、Bluetooth 有効化。
-2. **[Releases](../../../../releases/latest)** または公式サイト **[nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/)** から `nekodrop-<version>-setup.exe` をダウンロードして実行します。（インストーラは現在コード署名なしのため、Windows SmartScreen が表示されたら **「詳細情報」→「実行」** をクリックしてください。詳細は[プライバシー説明](../PRIVACY.md)を参照）
+2. **[Releases](../../../../releases/latest)** または公式サイト **[nekodrop.studiozhe.com](https://nekodrop.studiozhe.com/)** から `nekodrop-<version>-setup.exe` をダウンロードして実行します。（`v3.3+` のインストーラーは約 **19 MB** で、初回インストール時にカード別 Wi-Fi ファームウェアを SHA-256 検証付きで取得します。SignPath による署名付き（現在はテスト証明書、[コード署名ポリシー](../CODE-SIGNING.md)）；SmartScreen が表示された場合は **「詳細情報」→「実行」** を選択してください。詳細は[プライバシー説明](../PRIVACY.md)を参照）
 3. タスクトレイの紫の猫アイコンをクリックして **受信を許可** をオンにし、iPhone の AirDrop を **すべての人（10分間）** に設定します（または Apple ID サインインで **連絡先のみ** を利用）。
 4. **OPPO Share**、**Xiaomi Share**、**Quick Share**、**Huawei Share**、**LocalSend**、**中継ルール** を使うには **設定 → 共有と中継** から有効にします。（プレビュー版 2.7.4 以降の新規インストールでは AirDrop のみ有効なため、先に **設定 → プラグイン** で対象モジュールを有効化してください。アップデート時は既存設定を維持します）
 
@@ -163,9 +201,8 @@ Intel AX211（`v2.4.1+`、AX210 ファミリ A-MPDU 修正後）：PC → iPhone
 
 <table>
   <tr>
-    <td align="center"><img src="../screenshots/main-radar.png" width="260" alt="メイン画面：レーダー"><br><sub>レーダー上の周辺デバイス</sub></td>
-    <td align="center"><img src="../screenshots/send.png" width="230" alt="送信ウィンドウ"><br><sub>右クリック → nekodrop で送信</sub></td>
-    <td align="center"><img src="../screenshots/wifi.png" width="240" alt="Wi-Fi ウィンドウ"><br><sub>nekodrop の Wi-Fi 管理</sub></td>
+    <td align="center"><img src="../screenshots/gpui-home.png" width="295" alt="新しい Rust + GPUI メインパネル：レーダー・ドラッグ＆ドロップ・履歴"><br><sub>新 GPUI ホーム：Fluent マテリアル・レーダー＆ドラッグ送信</sub></td>
+    <td align="center"><img src="../screenshots/gpui-settings.png" width="460" alt="新しい Rust + GPUI 統合サイドバー設定画面"><br><sub>統合サイドバー展開：Mica 背景・アクセントカラー・角丸のリアルタイム調整</sub></td>
   </tr>
 </table>
 
@@ -200,7 +237,7 @@ Intel AX211（`v2.4.1+`、AX210 ファミリ A-MPDU 修正後）：PC → iPhone
 
 [@ZyphrZero](https://github.com/ZyphrZero) が [AX201 SoF/HR2 バリアント](../AX201-SOF.md) で双方向 AirDrop・チャネル幅・Wi-Fi モードを実機検証しました。
 
-[@BaiBaiAi](https://github.com/BaiBaiAi), [@XXD051030](https://github.com/XXD051030), [@GGBond-cer](https://github.com/GGBond-cer), [@DaiJiequn](https://github.com/DaiJiequn), [@sh17632](https://github.com/sh17632), [@YiHoooong](https://github.com/YiHoooong), [@Yanlyn](https://github.com/Yanlyn), [@lincoo2019](https://github.com/lincoo2019), [@CarzyBilly](https://github.com/CarzyBilly), [@Aobing-code](https://github.com/Aobing-code), [@Futaoj](https://github.com/Futaoj), [@Benson5650](https://github.com/Benson5650), [@FaithAluten](https://github.com/FaithAluten), [@CaoLiang114](https://github.com/CaoLiang114), [@LiGonghao3](https://github.com/LiGonghao3), [@Zhanyuanium](https://github.com/Zhanyuanium), [@fysdm](https://github.com/fysdm), [@xiaohei2333](https://github.com/xiaohei2333), [@dddd-zdf](https://github.com/dddd-zdf), [@xiaoyueRX](https://github.com/xiaoyueRX), [@GUOLTAI](https://github.com/GUOLTAI), [@leod86](https://github.com/leod86), [@jebhi](https://github.com/jebhi) およびログや実機フィードバックを送ってくださった皆さまに感謝します。詳細は [クレジット](../CREDITS.md#contributors)。
+[@BaiBaiAi](https://github.com/BaiBaiAi), [@XXD051030](https://github.com/XXD051030), [@GGBond-cer](https://github.com/GGBond-cer), [@DaiJiequn](https://github.com/DaiJiequn), [@sh17632](https://github.com/sh17632), [@YiHoooong](https://github.com/YiHoooong), [@Yanlyn](https://github.com/Yanlyn), [@lincoo2019](https://github.com/lincoo2019), [@CarzyBilly](https://github.com/CarzyBilly), [@Aobing-code](https://github.com/Aobing-code), [@Futaoj](https://github.com/Futaoj), [@Benson5650](https://github.com/Benson5650), [@FaithAluten](https://github.com/FaithAluten), [@CaoLiang114](https://github.com/CaoLiang114), [@LiGonghao3](https://github.com/LiGonghao3), [@Zhanyuanium](https://github.com/Zhanyuanium), [@fysdm](https://github.com/fysdm), [@xiaohei2333](https://github.com/xiaohei2333), [@dddd-zdf](https://github.com/dddd-zdf), [@xiaoyueRX](https://github.com/xiaoyueRX), [@GUOLTAI](https://github.com/GUOLTAI), [@leod86](https://github.com/leod86), [@jebhi](https://github.com/jebhi), [@imReker](https://github.com/imReker), [@mitang-tal](https://github.com/mitang-tal), [@Kaleidoscope-C](https://github.com/Kaleidoscope-C), [@Valtarean](https://github.com/Valtarean), [@projecthorizon993](https://github.com/projecthorizon993), [@luna-kaze](https://github.com/luna-kaze), [@charleszhang309](https://github.com/charleszhang309), [@RayrenSX](https://github.com/RayrenSX), [@konik-yt](https://github.com/konik-yt), [@mihomoQ](https://github.com/mihomoQ), [@eitelkeit0708](https://github.com/eitelkeit0708), [@cute-aaa](https://github.com/cute-aaa), [@Anira-Dev](https://github.com/Anira-Dev), [@zero1025](https://github.com/zero1025), [@Windyskr](https://github.com/Windyskr), [@Shigz007](https://github.com/Shigz007), [@puppywang](https://github.com/puppywang), [@yiming564](https://github.com/yiming564), [@Ptnan7](https://github.com/Ptnan7), [@pedestrian139](https://github.com/pedestrian139), [@nyako-cake](https://github.com/nyako-cake), [@J1mmyLau](https://github.com/J1mmyLau) およびログや実機フィードバックを送ってくださった皆さまに感謝します。詳細は [クレジット](../CREDITS.md#contributors)。
 
 UI 翻訳（繁体字中国語、日本語、韓国語、フランス語、スペイン語、ロシア語、ウクライナ語）は [Crowdin](https://crowdin.com/project/nekodrop) で共同管理しています。新規文言はまず AI で下訳され未承認状態となるため、ネイティブスピーカーの方の校正・改善を歓迎します。
 

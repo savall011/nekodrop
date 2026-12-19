@@ -114,17 +114,26 @@ public static class Card
                 {
                     var id = InstanceId(set, ref data);
                     if (instanceId is not null && !id.Equals(instanceId, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (UsbInterfaceChild(id)) continue;
+                    // Only skip interface children while enumerating: the parent is
+                    // matched and redirected to the Wi-Fi function. With an explicit
+                    // instance filter, the request itself may be the MI_02 function
+                    // the WinUSB package binds, and Find(instance) must see it start.
+                    if (instanceId is null && UsbInterfaceChild(id)) continue;
                     // Only active profiles: cards listed for diagnostics only are never taken.
                     var profile = CardCatalog.MatchActive(id);
                     if (profile is null && manual is null && manualHw.Length > 0 &&
                         id.StartsWith(manualHw, StringComparison.OrdinalIgnoreCase) &&
                         (id.Length == manualHw.Length || id[manualHw.Length] is '&' or '\\'))
                     {
-                        if (CardCatalog.ManualProfile(id, manualModel) is { } mp) manual = Describe(set, ref data, id, mp);
+                        if (CardCatalog.ManualProfile(id, manualModel) is { } mp &&
+                            !TryFindUsbFunction(set, mp, out manual))
+                            manual = Describe(set, ref data, id, mp);
                         continue;
                     }
                     if (profile is null) continue;
+                    // A composite USB adapter (RTL8821CU 0BDA:C820): drive and bind its
+                    // Wi-Fi function (USB interface MI_02), not the composite parent.
+                    if (TryFindUsbFunction(set, profile, out var function)) return function;
                     return Describe(set, ref data, id, profile);
                 }
             }
@@ -133,13 +142,122 @@ public static class Card
         return manual;
     }
 
+    /// <summary>
+    /// A Realtek USB adapter power-cycled while taken by WinUSB comes back in
+    /// "driver CD" mode (USB\VID_0BDA&amp;PID_1A2B): no vendor driver is left to
+    /// switch it to the Wi-Fi function, so Find sees no card. Eject the virtual
+    /// CD (usb_modeswitch's StandardEject for 0bda:1a2b) to switch the firmware
+    /// back. Targets only the RTK Driver Storage volume, never another CD, and
+    /// only runs when no supported card was found. Returns true once a card appears.
+    /// </summary>
+    public static bool SwitchRealtekCdMode()
+    {
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            if (drive.DriveType != DriveType.CDRom) continue;
+            var letter = drive.Name[..2];
+            if (!IsRtkDriverStorage(letter)) continue;
+            EjectVolume(letter);
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (Find() is not null) return true;
+                Thread.Sleep(500);
+            }
+            return Find() is not null;
+        }
+        return false;
+    }
+
+    static IntPtr OpenVolume(string letter, uint access)
+        => CreateFileW(@"\\.\" + letter, access, 0x3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+
+    /// <summary>The CD is the Realtek driver storage (vendor "RTK", product "Driver Storage").</summary>
+    static bool IsRtkDriverStorage(string letter)
+    {
+        var h = OpenVolume(letter, 0x80000000);
+        if (h == new IntPtr(-1)) return false;
+        try
+        {
+            var query = new byte[8]; // StorageDeviceProperty, PropertyStandardQuery
+            var buf = new byte[1024];
+            if (!DeviceIoControl(h, 0x2D1400, query, (uint)query.Length, buf, (uint)buf.Length, out _, IntPtr.Zero))
+                return false;
+            var vendor = DescriptorString(buf, BitConverter.ToUInt32(buf, 12));
+            var product = DescriptorString(buf, BitConverter.ToUInt32(buf, 16));
+            return vendor.Contains("RTK", StringComparison.OrdinalIgnoreCase) &&
+                   product.Contains("Driver Storage", StringComparison.OrdinalIgnoreCase);
+        }
+        finally { CloseHandle(h); }
+    }
+
+    static string DescriptorString(byte[] buf, uint offset)
+    {
+        if (offset == 0 || offset >= buf.Length) return "";
+        var end = (int)offset;
+        while (end < buf.Length && buf[end] != 0) end++;
+        return Encoding.ASCII.GetString(buf, (int)offset, end - (int)offset);
+    }
+
+    /// <summary>Lock, dismount, then eject: a bare eject stalls while the volume is mounted.</summary>
+    static void EjectVolume(string letter)
+    {
+        var h = OpenVolume(letter, 0xC0000000);
+        if (h == new IntPtr(-1)) return;
+        try
+        {
+            DeviceIoControl(h, 0x90018, null, 0, null, 0, out _, IntPtr.Zero); // FSCTL_LOCK_VOLUME
+            DeviceIoControl(h, 0x90020, null, 0, null, 0, out _, IntPtr.Zero); // FSCTL_DISMOUNT_VOLUME
+            DeviceIoControl(h, 0x2D4808, null, 0, null, 0, out _, IntPtr.Zero); // IOCTL_STORAGE_EJECT_MEDIA
+        }
+        finally { CloseHandle(h); }
+    }
+
+    /// <summary>
+    /// The hardware ID Windows binds a driver to: a USB interface function's own ID
+    /// ("USB\VID_0BDA&PID_C820&MI_02"), otherwise the profile's ID.
+    /// </summary>
+    static string BindingHardwareId(string instanceId, AdapterProfile profile)
+    {
+        if (instanceId.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase))
+        {
+            var slash = instanceId.IndexOf('\\', 4);
+            if (slash > 0) return instanceId.Substring(0, slash).ToUpperInvariant();
+        }
+        return profile.HardwareId;
+    }
+
+    /// <summary>
+    /// For the composite Realtek RTL8821CU (0BDA:C820) the Wi-Fi function is the
+    /// USB interface MI_02; returns its Info (instance, binding ID) when present.
+    /// Other adapters (and single-function USB cards) return false.
+    /// </summary>
+    static bool TryFindUsbFunction(IntPtr set, AdapterProfile profile, out Info? info)
+    {
+        info = null;
+        if (profile.Bus != CardCatalog.UsbBus || profile.VendorId != "0BDA" || profile.DeviceId != "C820") return false;
+        const string prefix = "USB\\VID_0BDA&PID_C820&MI_02";
+        var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
+        for (uint j = 0; SetupDiEnumDeviceInfo(set, j, ref data); j++)
+        {
+            var cid = InstanceId(set, ref data);
+            if (cid.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
+                (cid.Length > prefix.Length && cid.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && cid[prefix.Length] == '\\'))
+            {
+                info = Describe(set, ref data, cid, profile);
+                return true;
+            }
+        }
+        return false;
+    }
+
     static Info Describe(IntPtr set, ref SP_DEVINFO_DATA data, string id, AdapterProfile profile)
     {
         var service = RegistryProperty(set, ref data, SPDRP_SERVICE);
         var (inf, provider, interfaceId) = DriverInfo(id);
         const uint DN_STARTED = 0x8;
         bool hasStatus = CM_Get_DevNode_Status(out var status, out var problem, data.DevInst, 0) == 0;
-        return new Info(id, profile.HardwareId, service, inf, profile, provider, problem, interfaceId,
+        return new Info(id, BindingHardwareId(id, profile), service, inf, profile, provider, problem, interfaceId,
                         hasStatus && (status & DN_STARTED) != 0);
     }
 
@@ -336,4 +454,11 @@ public static class Card
     [DllImport("newdev.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool UpdateDriverForPlugAndPlayDevicesW(IntPtr hwnd, string hardwareId, string infPath,
         uint flags, out bool reboot);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(IntPtr h, uint code, byte[]? inBuf, uint inSize, byte[]? outBuf, uint outSize, out uint returned, IntPtr ov);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr h);
 }

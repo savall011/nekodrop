@@ -21,19 +21,25 @@
 
 ## 整体结构
 
+自 `v3.3.0` 起（`v3.3.4` 成为稳定版），nekodrop 桌面客户端采用 **Rust + GPUI** 原生编写（零 .NET、零 WebView2，安装包约 **19 MB**；旧版 `v3.2.0` WPF 仅作回退保留）。AirDrop、OPPO 互传、小米互传、Quick Share、LocalSend 以及后台服务 `NekoDropService` 全部共用同一个原生 Rust 程序 `nekodrop-engine.exe`，按启动角色作为独立进程运行（不再附带 Python 运行时）。
+
 ```
- nekodrop.exe（托盘程序，在你的用户会话里运行）
-   │  · 界面、通知、右键「用 nekodrop 发送」
-   │  · 传输引擎（Rust：AirDrop 与蓝牙信标；不再附带 Python）
-   │  · 可选模块：OPPO 互传 / 小米互传 / LocalSend / Quick Share / 华为分享（实验性）
-   │  · 第三方模块：各自在 Windows 沙盒（AppContainer）里运行
+ nekodrop.exe（Rust + GPUI 客户端，在你的用户会话里运行）
+   │  · 界面、一体化侧栏、通知、右键「用 nekodrop 发送」
+   │  · 协议引擎（nekodrop-engine.exe，按角色独立进程运行）
+   │      AirDrop · OPPO 互传 · 小米互传 · Quick Share · LocalSend
+   │  · 华为分享（nekodrop-huaweishare.exe，独立进程，GPL-3.0）
+   │  · 第三方插件（nekodrop-plugin-host.exe，Windows AppContainer 沙盒）
    │
    │  JSON 管道
    ▼
- NekoDropService（后台服务，Rust 编写，SYSTEM 权限）
-   · 接管 / 归还网卡，管理 Wi-Fi，看门狗（哪个进程停了就重启哪个）
+ NekoDropService（同样由 nekodrop-engine.exe 运行，SYSTEM 权限）
+   · 接管 / 归还网卡、管理 Wi-Fi、看门狗
+   · 通过 Windows Job 对象绑定无线电子进程（服务异常退出时自动清理无线电，防止网卡被一直占用）
    │
-   ├── 用户态 radio 驱动（每种芯片一个）
+   ├── Wi-Fi 固件（安装时按本机网卡按需下载，SHA-256 校验通过后才停旧服务）
+   │
+   ├── 5 个 C / C++ 用户态 radio 驱动（按芯片选一个）
    │     ├ 接口 0：AWDL（AirDrop 用）
    │     └ 接口 1：普通 Wi-Fi，连你的路由器（只在同时模式、且网卡支持时）
    │           │
@@ -41,45 +47,52 @@
    │
    ├── awdld（AWDL 协议）──► awdl0 虚拟网卡（IPv6）── AirDrop 引擎在上面收发文件
    │
-   └── 寄存器代理驱动（UMDF，很小）── 把网卡的寄存器和中断交给上面的 radio
+   └── 寄存器代理驱动（UMDF，PCIe / CNVi 网卡）或 WinUSB（受支持的 USB 网卡）
 ```
 
 ## 一层一层看
 
-### 1. 寄存器代理驱动：换掉“司机”
+### 1. 寄存器代理驱动 / WinUSB：换掉“司机”
 
-安装时，nekodrop 在你的电脑上本地签名了一个非常小的 **UMDF 用户态驱动**（寄存器代理）。接管网卡时，服务让网卡改用这个代理驱动，而不是 Intel / MediaTek / Realtek 的原厂驱动。
+- **PCIe / CNVi 内置网卡**：安装时，nekodrop 在你的电脑上本地签名了一个非常小的 **UMDF 用户态驱动**（寄存器代理）。接管网卡时，服务让网卡改用这个代理驱动，而不是 Intel / MediaTek / Realtek 的原厂驱动。代理驱动几乎什么都不做，只把网卡的寄存器和中断“递”给上面的用户态 radio 程序。
+- **受支持的 USB 无线网卡**（如 Realtek RTL8832CU、RTL8821CU）：不经过 PCIe 寄存器代理，而是通过 **WinUSB** 直接由用户态 radio 驱动；用完后交还厂商原厂驱动。
 
-代理驱动本身几乎什么都不做：它只是把网卡的寄存器和中断“递”给一个普通的用户态程序。**nekodrop 自己的代码不在 Windows 内核里运行**，所以不需要关闭安全启动，也不需要开 Windows 测试模式。出了问题，最坏也只是网卡暂时不工作，用 [一键还原](Uninstall-and-Restore-Wi-Fi) 就能把原厂驱动换回来。
+**nekodrop 自己的代码不在 Windows 内核里运行**，所以不需要关闭安全启动，也不需要开 Windows 测试模式。此外，`NekoDropService` 会把 radio 子进程绑定到 Windows **Job 对象**，即使服务意外崩溃，Windows 也会同步结束 radio 进程，不再出现“网卡一直被锁、只能重启电脑”的情况（[#526](https://github.com/zheznanohana/nekodrop/issues/526)）。出了问题，用 [一键还原](Uninstall-and-Restore-Wi-Fi) 就能把原厂驱动换回来。
 
-> 这也意味着：**一张卡同一时间只能有一个驱动**。代理驱动接管时，Windows 的原厂 Wi-Fi 驱动就没在运行，Windows 的 Wi-Fi 列表自然就消失了。
+> 这也意味着：**一张卡同一时间只能有一个驱动**。代理驱动或 WinUSB 接管时，Windows 的原厂 Wi-Fi 驱动就没在运行，Windows 的 Wi-Fi 列表自然就消失了。
 
-### 2. 用户态 radio：nekodrop 自己的网卡驱动
+### 2. 用户态 radio 与按需固件：nekodrop 自己的网卡驱动
 
-真正驱动网卡的是一个普通程序（radio），每种芯片家族一个：
+安装包不再把所有网卡的固件全部打包进去。安装程序会先检查本机缓存，缺少时只按检测到的网卡**按需下载**对应固件，并通过 **SHA-256 校验**后才停止旧服务（[#501](https://github.com/zheznanohana/nekodrop/pull/501)）。
+
+真正驱动网卡的是 5 个 C / C++ 编写的用户态程序（radio），服务按本机芯片选择其中一个运行：
 
 | radio | 程序名 | 负责的网卡 | 来源 |
 |---|---|---|---|
-| `iwxradio` | `nekodrop-radio.exe` | Intel AX200 / AX201 / AX210 / AX211 / AX411 / AX203 / 9560、BE200 / BE201 / BE211（Panther Lake，实验性） | 移植自 OpenBSD / itlwm 的 `iwx` 驱动（ForbiddenItlwm） |
+| `iwxradio` | `nekodrop-radio.exe` | Intel AX200 / AX201 / AX210 / AX211 / AX411 / AX203 / 9560、BE200 / BE201（`A840` / `7740` FM）/ BE211（Panther Lake，实验性） | 移植自 OpenBSD / itlwm 的 `iwx` 驱动（ForbiddenItlwm） |
 | `mtradio` | `nekodrop-radio-mt.exe` | MediaTek MT7902、MT7925 / AMD RZ717、MT7927 / AMD RZ738 | 从 Linux `mt76` 移植到用户态 |
 | `mtkradio` | `nekodrop-radio-mtk.exe` | MediaTek MT7922 / AMD RZ616、MT7921 / AMD RZ608、MT7920 | 从 Linux `mt76` 移植到用户态 |
-| devourer | `nekodrop-radio-rtl.exe` | Realtek RTL8852CE、RTL8852BE、RTL8822CE | 基于 winawdl / devourer |
-| `rtw89radio` | `nekodrop-radio-rtw89.exe` | Realtek RTL8922AE | 从 Linux `rtw89` 移植到用户态 |
+| `devourer` | `nekodrop-radio-rtl.exe` | Realtek PCIe（RTL8852CE、RTL8852BE、RTL8822CE）与 USB（RTL8832CU / RTL8852CU、RTL8821CU） | 基于 winawdl / devourer |
+| `rtw89radio` | `nekodrop-radio-rtw89.exe` | Realtek RTL8922AE、RTL8922AE-VS（`10EC:892B`，实验性） | 从 Linux `rtw89` 移植到用户态 |
 
-radio 会加载网卡固件，通过用户态 DMA 和网卡交换数据，然后在同一张卡上开两个“接口”：
+radio 会加载网卡固件，通过用户态 DMA（PCIe / CNVi）或 WinUSB（USB）与网卡交换数据，并在支持的网卡上开两个“接口”：
 
 - **接口 0：AWDL**。监听和发送苹果的 AWDL 帧。AirDrop 一般在信道 6、44 或 149 上。
-- **接口 1：普通 Wi-Fi 客户端**。像普通电脑一样连你的路由器，支持 WPA2（四次握手等）。**只有部分 radio 有这个能力**：Intel（BE200 除外，BE201 / BE211 为实验性）和 MT7902 / MT7925 / MT7922 有；Realtek、MT7920、MT7921、MT7927 和 BE200 目前没有或暂时关闭，所以它们只能按需运行。
+- **接口 1：普通 Wi-Fi 客户端**。像普通电脑一样连你的路由器，支持 WPA2（四次握手等）。**只有部分 radio 有这个能力**：Intel（BE200 除外，BE201 / BE211 为实验性）和 MediaTek 的 MT7902 / MT7925 / MT7922 / MT7920 有；所有 Realtek（含 USB）、MT7921、MT7927 和 BE200 目前只能按需运行。
 
-服务会读取每张卡的能力清单（`CardCatalog`）：卡不支持同时联网，就自动按需运行；卡的 Wi-Fi 客户端不支持 2.4 GHz（MediaTek 这几张），同时模式就只连路由器的 5 GHz。
+服务会读取每张卡的能力清单（`CardCatalog`）：卡不支持同时联网，就自动按需运行；卡的 Wi-Fi 客户端不支持 2.4 GHz（MediaTek 这几张），同时模式就只连路由器的 5 GHz；仅支持局域网互传的网卡（如 Intel AC 3165）则保留 Windows 原厂驱动，不接管网卡也不启用 AirDrop。
 
 ### 3. awdld：说 AWDL
 
 `awdld`（基于开源的 OWL，Open Wireless Link）实现了苹果的 AWDL 协议：和附近的苹果设备同步“什么时候在哪个信道见面”，并把这条无线直连做成一块 IPv6 虚拟网卡 **awdl0**。
 
-### 4. AirDrop 引擎：传文件
+### 4. 统一 Rust 协议引擎：传文件
 
-自 v3.0.5 起，传输协议引擎与后台服务已全面改用原生 **Rust**（不再随安装包附带 Python 运行时）。AirDrop 引擎在 awdl0 上用 mDNS 发现设备，用 HTTPS（默认 8771 端口）走 `/Discover`、`/Ask`、`/Upload` 流程，支持 8 GB 及以上超大文件流式收发，边收边解包写盘。
+AirDrop、OPPO 互传、小米互传、Quick Share、LocalSend 和后台服务 `NekoDropService` 共用同一个原生 Rust 二进制 `nekodrop-engine.exe`，按启动参数分别作为独立进程运行（不依赖 Python）。其中：
+
+- **AirDrop 引擎**在 `awdl0` 上用 mDNS 发现设备，用 HTTPS（默认 8771 端口）走 `/Discover`、`/Ask`、`/Upload` 流程，支持 8 GB 及以上超大文件流式边收边解包写盘，并在发送与重试时核对目标设备身份防止误发同名设备（[#507](https://github.com/zheznanohana/nekodrop/pull/507)）。
+- **局域网互传协议**（OPPO 互传 / 小米互传 / Quick Share / LocalSend）同样按需启动，关闭即释放，直接走局域网（Windows 原生 Wi-Fi / 有线，或同时模式下的 `nekodrop` 虚拟网卡）。
+- **华为分享**因许可证不同（GPL-3.0）单独编译为 `nekodrop-huaweishare.exe`。
 
 ### 5. 蓝牙：打招呼
 
@@ -103,12 +116,12 @@ AirDrop 在 Wi-Fi 传输之前先用**低功耗蓝牙（BLE）**：
 一张网卡同一时刻只能待在一个信道上。如果你的路由器在 5 GHz 的信道 36，而 AirDrop 在 149，网卡就得在两个信道之间来回跳：一部分时间陪路由器，一部分时间陪 iPhone。这就是：
 
 - 同时模式下 AirDrop 和上网都比“独占”时慢；
-- 路由器和 AirDrop 在同一信道时最快（文档里的 53 MB/s 是在 Intel AX201 上、开高吞吐模式实测的）；
+- 路由器和 AirDrop 在同一信道时最快（AX201、MT7922、MT7925 等网卡在开启高吞吐模式时均可实测到 40–50+ MB/s）；
 - **设置 → 网卡与高级 → 实验性功能** 里有一个「Wi-Fi 和 AirDrop 不在同一信道时按苹果的方式分时」，照 macOS 的做法告诉 iPhone 电脑什么时候不在，某些机器上能解决“连上 Wi-Fi 后 AirDrop 就不行了”（[#35](https://github.com/zheznanohana/nekodrop/issues/35)）。
 
 ## 可选模块和沙盒
 
-OPPO 互传、主题、悬浮窗等功能都做成了可以加装、卸掉的模块。nekodrop 自带的模块随安装包一起提供；别人写的第三方模块运行在 Windows 沙盒里，只能使用安装时列出的权限。详见 [插件、商店与主题](Plugins-Store-and-Themes)。
+OPPO 互传、小米互传、主题、悬浮窗等功能都做成了可以加装、卸掉的模块。nekodrop 自带的模块随安装包一起提供；别人写的第三方插件由 `nekodrop-plugin-host.exe` 在 Windows 沙盒（AppContainer）里单独运行，只能使用安装时列出的权限。详见 [插件、商店与主题](Plugins-Store-and-Themes)。
 
 ## 归还网卡
 
